@@ -70,10 +70,6 @@ make check-proto
 # Regenerate the third-party license file (run after adding/updating dependencies)
 make licenses
 
-# Build Docker images
-make image
-make image-debug
-
 # Run the same checks as CI
 make ci
 ```
@@ -128,6 +124,28 @@ make test-scenario-parallel
 
 See [test/README.md](test/README.md) for details.
 
+### Documentation
+
+User-facing documentation lives only in [docs/](docs/) and is published from `develop` at <https://nttcom.github.io/pola/>.
+Update it in the same pull request as the behavior it describes; see [docs/README.md](docs/README.md).
+
+```bash
+make docs-setup   # install dependencies (Hugo, Node.js 24 and Go required)
+make docs-serve   # preview at http://localhost:1313/
+make docs-build   # production build with the /pola/ base path, plus link check
+```
+
+### Building Docker Images
+
+Run from the repository root. `make image` builds `pola:latest` from `build/package/Dockerfile`; `make image-debug` builds `pola:latest-debug` from `build/package/Dockerfile.debug`, which adds a shell and network tools.
+
+```bash
+make image IMAGE=<image-name> TAG=<tag>
+make image-debug IMAGE=<image-name> TAG=<tag>
+```
+
+To run an image, see [Installation](https://nttcom.github.io/pola/docs/user/installation/#container-image).
+
 ### Cleanup
 
 ```bash
@@ -139,4 +157,3 @@ make clean
 > [!NOTE]
 >
 > * The authoritative list of targets and behavior is in [Makefile](Makefile).
-> * Docker image runtime examples are documented in [build/package/README.md](build/package/README.md).

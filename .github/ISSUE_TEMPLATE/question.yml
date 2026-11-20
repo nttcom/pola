@@ -29,5 +29,5 @@ body:
     attributes:
       label: Before submitting
       options:
-        - label: I read the [Getting Started](https://github.com/nttcom/pola/blob/main/docs/sources/getting-started.md) guide and searched the existing issues.
+        - label: I read the [Quick Start](https://nttcom.github.io/pola/docs/user/quick-start/) and searched the existing issues.
           required: true

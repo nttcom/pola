@@ -24,26 +24,17 @@ and a PCEP Library in Go.
 
 ## Interoperability
 
-### SR-MPLS
-
-* IOS-XR
-* Junos
-* FRRouting
-
-### SRv6 (full-SID)
-
-* Junos
-
-### SRv6 (uSID)
-
-* IOS-XR
-* Junos
-* VRP
+Pola has been tested with Cisco IOS-XR, Juniper Junos, and FRRouting for SR-MPLS, with Junos for SRv6 (full-SID), and with Junos and IOS-XR for SRv6 (uSID).
+Huawei VRP was previously verified for SRv6 (uSID), but it has not been tested with current releases, and the repository has no lab or test for it.
+See [Interoperability](https://nttcom.github.io/pola/docs/user/interoperability/) for the details, tested versions, and known issues.
 
 ## Installation & Use
 
-* [Getting Started](docs/sources/getting-started.md)
-* [Docker Image Usage](build/package/README.md)
+* [Documentation](https://nttcom.github.io/pola/) (built from `develop`)
+* [Installation](https://nttcom.github.io/pola/docs/user/installation/) (binaries, `go install`, Docker image)
+* [Quick Start](https://nttcom.github.io/pola/docs/user/quick-start/)
+* [`pola` reference](https://nttcom.github.io/pola/docs/reference/pola/)
+* [`polad` reference](https://nttcom.github.io/pola/docs/reference/polad/) and [configuration](https://nttcom.github.io/pola/docs/reference/polad/configuration/)
 * Examples (powered by [Containerlab](https://containerlab.dev/))
   * [Containerlab Conventions](examples/containerlab)
   * [SR-MPLS Explicit Path](examples/containerlab/sr-mpls-explicit-path)

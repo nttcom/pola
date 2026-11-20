@@ -9,18 +9,21 @@
 # Python
 *.pyc
 *.pyo
-__pycache__/
 *.pyproj
+__pycache__/
 
-# Hugo
+# Binaries (Go build artifacts)
+bin/*
+cmd/pola/pola
+cmd/polad/polad
+
+# Docs site (Hugo + Docsy)
 .hugo_build.lock
-themes/
+docs/node_modules/
+docs/packages/hugoautogen/hugo_packagemeta.json
+docs/public/
+docs/resources/
 
 # Other
 .DS_Store
 *.swp
-
-# Binaries (Go build artifacts)
-cmd/pola/pola
-cmd/polad/polad
-bin/*

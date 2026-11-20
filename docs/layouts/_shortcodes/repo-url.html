@@ -1,0 +1,7 @@
+{{- /* URL of a repository path on params.github_branch. Optional 2nd argument: "tree" for directories. */ -}}
+{{- $path := strings.TrimPrefix "/" (.Get 0 | default "") -}}
+{{- if not $path -}}
+  {{- errorf "repo-url shortcode: missing required path argument (%s)" .Position -}}
+{{- end -}}
+{{- $kind := cond (eq (.Get 1) "tree") "tree" "blob" -}}
+{{- printf "%s/%s/%s/%s" site.Params.github_repo $kind site.Params.github_branch $path -}}

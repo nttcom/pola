@@ -1,0 +1,55 @@
+baseURL: https://nttcom.github.io/pola/
+title: Pola PCE
+contentDir: content/en
+defaultContentLanguage: en
+defaultContentLanguageInSubdir: false
+enableRobotsTXT: true
+enableGitInfo: true
+refLinksErrorLevel: ERROR
+# No page uses tags or categories; do not render empty taxonomy pages.
+disableKinds: [taxonomy, term]
+languages:
+  en:
+    label: English
+    title: Pola PCE
+    params:
+      description: Stateful PCE implementation and PCEP library in Go
+markup:
+  goldmark:
+    renderer: { unsafe: true }
+    parser: { attribute: { block: true } }
+    renderHooks:
+      link: { useEmbedded: always }
+      image: { useEmbedded: always }
+  highlight: { style: tango, noClasses: false }
+outputs:
+  section: [HTML, print, RSS]
+imaging: { resampleFilter: CatmullRom }
+menus:
+  main:
+    - { name: GitHub, url: https://github.com/nttcom/pola, weight: 90 }
+params:
+  copyright: { authors: "NTT Communications Corporation", from_year: 2022 }
+  github_repo: https://github.com/nttcom/pola
+  github_project_repo: https://github.com/nttcom/pola
+  github_branch: develop
+  github_subdir: docs
+  offlineSearch: true
+  prism_syntax_highlighting: false
+  ui:
+    breadcrumb_disable: false
+    navbar_logo: true
+    sidebar_menu_foldable: true
+    showLightDarkModeMenu: true
+    feedback: { enable: false }
+    readingtime: { enable: false }
+  links:
+    developer:
+      - { name: GitHub, url: https://github.com/nttcom/pola, icon: fab fa-github, desc: Pola PCE on GitHub }
+module:
+  hugoVersion: { extended: true, min: 0.170.0 }
+  imports:
+    - path: github.com/docsy/docsy/theme
+  mounts:
+    - { source: static, target: static }
+    - { source: schemas, target: static/schemas }
