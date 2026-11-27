@@ -2499,9 +2499,12 @@ func (o *VendorInformationObject) subTLVUint32(typ TLVType) uint32 {
 }
 
 type optParams struct {
-	pccType        PccType
-	originatorASN  uint32
-	originatorAddr netip.Addr
+	pccType             PccType
+	originatorASN       uint32
+	originatorAddr      netip.Addr
+	peerColorCapability bool
+	srPolicyAssociation bool
+	localCapabilities   []CapabilityInterface
 }
 
 // Opt is a functional option for constructors that build SR Policy objects and messages.
@@ -2518,6 +2521,31 @@ func VendorSpecific(pt PccType) Opt {
 func OriginatorASN(asn uint32) Opt {
 	return func(op *optParams) {
 		op.originatorASN = asn
+	}
+}
+
+// PeerColorCapability controls whether the COLOR TLV may be sent.
+// Without it, the COLOR TLV is not sent (RFC 9863 §2).
+func PeerColorCapability(advertised bool) Opt {
+	return func(op *optParams) {
+		op.peerColorCapability = advertised
+	}
+}
+
+// LocalCapabilities sets the capabilities advertised in the local Open.
+// Without it, DefaultCapabilities is assumed.
+func LocalCapabilities(caps []CapabilityInterface) Opt {
+	return func(op *optParams) {
+		op.localCapabilities = caps
+	}
+}
+
+// SRPolicyAssociation controls whether the RFC-compliant encoding includes
+// the SR Policy Association (RFC 9862 §4, §5.1).
+// Without it, the association is omitted. Vendor-specific encodings ignore it.
+func SRPolicyAssociation(negotiated bool) Opt {
+	return func(op *optParams) {
+		op.srPolicyAssociation = negotiated
 	}
 }
 

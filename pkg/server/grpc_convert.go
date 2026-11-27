@@ -181,9 +181,12 @@ func buildCapability(capability pcep.CapabilityInterface) *pb.Capability {
 		c.Detail = &pb.Capability_VendorInformation{VendorInformation: &pb.VendorInformationCapability{
 			EnterpriseNumber: uint32(tlv.EnterpriseNumber),
 		}}
-	case *pcep.UnknownTLV:
+	case *pcep.UnknownTLV, *pcep.SRPolicyCapability:
+		// SRPOLICY-CAPABILITY carries only a Flags field with no defined bits
+		// (RFC 9862 §5.1), so presence is all the API needs to report.
+		// Negotiation is handled internally by pcep.SRPolicyCapabilityExchanged.
 		c.Detail = &pb.Capability_Unknown{Unknown: &pb.UnknownCapability{
-			TlvType: uint32(tlv.Typ),
+			TlvType: uint32(tlv.Type()),
 		}}
 	}
 

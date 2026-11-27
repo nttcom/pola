@@ -6,6 +6,8 @@
 // Package pcep implements PCEP (RFC 5440) message and object encoding and decoding.
 package pcep
 
+import "slices"
+
 // CapabilityInterface identifies TLVs valid in an OPEN object's capability list.
 type CapabilityInterface interface {
 	TLVInterface
@@ -60,6 +62,13 @@ func PolaAssocTypes() []AssocType {
 	return append([]AssocType(nil), types...)
 }
 
+// polaSRPolicyCapability returns Pola's SRPOLICY-CAPABILITY (RFC 9862 §5.1),
+// advertised with SR Policy Association in ASSOC-TYPE-LIST.
+// Pola does not support optional SR Policy TLVs or stateless operation.
+func polaSRPolicyCapability() *SRPolicyCapability {
+	return &SRPolicyCapability{}
+}
+
 // polaMultipathCapability advertises support for a single path per request.
 func polaMultipathCapability() *MultipathCapability {
 	return NewMultipathCapability(1, false, false, false, false)
@@ -86,6 +95,65 @@ func DefaultCapabilities() []CapabilityInterface {
 		polaStatefulCapability(),
 		polaPathSetupTypeCapability(),
 		polaAssocTypeList(),
+		polaSRPolicyCapability(),
 		polaMultipathCapability(),
 	}
+}
+
+// HasColorCapability reports whether caps advertise color in
+// STATEFUL-PCE-CAPABILITY (RFC 9863 §2).
+func HasColorCapability(caps []CapabilityInterface) bool {
+	for _, c := range caps {
+		if t, ok := c.(*StatefulPCECapability); ok && t.ColorCapability {
+			return true
+		}
+	}
+
+	return false
+}
+
+// HasSRPolicyCapability reports whether caps include the SRPOLICY-CAPABILITY
+// TLV (RFC 9862 §5.1).
+func HasSRPolicyCapability(caps []CapabilityInterface) bool {
+	for _, c := range caps {
+		if _, ok := c.(*SRPolicyCapability); ok {
+			return true
+		}
+	}
+
+	return false
+}
+
+// hasAssocType reports whether caps list assocType in an ASSOC-TYPE-LIST TLV.
+func hasAssocType(caps []CapabilityInterface, assocType AssocType) bool {
+	for _, c := range caps {
+		if t, ok := c.(*AssocTypeList); ok && slices.Contains(t.AssocTypes, assocType) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// AdvertisesSRPolicyAssociation reports whether caps indicate SR Policy
+// Association via ASSOC-TYPE-LIST (RFC 9862 §4) or SRPOLICY-CAPABILITY
+// (RFC 9862 §5.1). Either indication triggers the RFC 9863 §2 COLOR TLV
+// restriction.
+func AdvertisesSRPolicyAssociation(caps []CapabilityInterface) bool {
+	return hasAssocType(caps, AssocTypeSRPolicyAssociation) || HasSRPolicyCapability(caps)
+}
+
+// SRPolicyCapabilityExchanged reports whether both Opens carry
+// SRPOLICY-CAPABILITY (RFC 9862 §5.1).
+func SRPolicyCapabilityExchanged(local, peer []CapabilityInterface) bool {
+	return HasSRPolicyCapability(local) && HasSRPolicyCapability(peer)
+}
+
+// SRPolicyAssociationNegotiated reports whether both Opens list SR Policy
+// Association in ASSOC-TYPE-LIST (RFC 9862 §4) and carry
+// SRPOLICY-CAPABILITY (RFC 9862 §5.1).
+func SRPolicyAssociationNegotiated(local, peer []CapabilityInterface) bool {
+	return SRPolicyCapabilityExchanged(local, peer) &&
+		hasAssocType(local, AssocTypeSRPolicyAssociation) &&
+		hasAssocType(peer, AssocTypeSRPolicyAssociation)
 }

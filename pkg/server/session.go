@@ -66,6 +66,9 @@ const (
 	pcepErrorTypeInvalidObject    uint8 = 10
 	pcepErrorValueMalformedObject uint8 = 11
 
+	// Missing SRPOLICY-CAPABILITY TLV (RFC 9862 §5.1, §6.3).
+	pcepErrorValueMissingSRPolicyCapability uint8 = 44
+
 	// Invalid traffic engineering path setup type (RFC 8408 §8.3).
 	pcepErrorTypeInvalidPathSetupType     uint8 = 21
 	pcepErrorValueMismatchedPathSetupType uint8 = 2
@@ -1346,6 +1349,10 @@ func (ss *Session) handlePCRpt(length uint16, deadline time.Time) error {
 	}
 
 	for _, sr := range message.StateReports {
+		if err := ss.rejectSRPolicyAssociationWithoutCapability(sr); err != nil {
+			return err
+		}
+
 		if err := ss.handleStateReport(sr, message); err != nil {
 			ss.logger.Warn("Failed to handle state report",
 				logger.Uint32("plspID", sr.LSPObject.PlspID), logger.Error(err))
@@ -1376,6 +1383,32 @@ func (ss *Session) handleStateReport(sr *pcep.StateReport, message *pcep.PCRptMe
 	default:
 		return ss.handleSRPolicyWithPLSPID(sr)
 	}
+}
+
+// rejectSRPolicyAssociationWithoutCapability terminates the session when an
+// SR Policy Association is received without an exchanged SRPOLICY-CAPABILITY
+// TLV (RFC 9862 §5.1). Vendor-specific association types are not checked.
+func (ss *Session) rejectSRPolicyAssociationWithoutCapability(sr *pcep.StateReport) error {
+	hasSRPA := slices.ContainsFunc(sr.AssociationObjects, func(assoc *pcep.AssociationObject) bool {
+		return assoc != nil && assoc.AssocType == pcep.AssocTypeSRPolicyAssociation
+	})
+	if !hasSRPA || pcep.SRPolicyCapabilityExchanged(ss.AdvertisedCapabilities(), ss.ReceivedCapabilities()) {
+		return nil
+	}
+
+	ss.logger.Warn("Received SR Policy Association without an exchanged SRPOLICY-CAPABILITY TLV; closing the session",
+		logger.Uint32("plspID", sr.LSPObject.PlspID))
+
+	if err := ss.SendPCErr(pcepErrorTypeInvalidObject, pcepErrorValueMissingSRPolicyCapability); err != nil {
+		ss.logger.Debug("ERROR! Send PCErr Message", logger.Error(err))
+	}
+
+	if err := ss.SendClose(pcep.CloseReasonNoExplanationProvided); err != nil {
+		ss.logger.Debug("ERROR! Send Close Message", logger.Error(err))
+	}
+
+	return fmt.Errorf("received SR Policy Association for PlspID %d without an exchanged SRPOLICY-CAPABILITY TLV (RFC 9862 §5.1)",
+		sr.LSPObject.PlspID)
 }
 
 // rejectUnsupportedAssocTypes reports unsupported ASSOCIATION types.
@@ -2233,7 +2266,12 @@ func (ss *Session) SendPCInitiate(srPolicy table.SRPolicy, lspDelete bool) error
 	if lspDelete {
 		pcinitiateMessage, err = pcep.NewPCInitiateDeleteMessage(srpID, srPolicy)
 	} else {
-		pcinitiateMessage, err = pcep.NewPCInitiateMessage(srpID, srPolicy, pcep.VendorSpecific(ss.pccType), pcep.OriginatorASN(ss.asn), pcep.OriginatorAddr(ss.localAddr()))
+		localCaps, peerCaps := ss.AdvertisedCapabilities(), ss.ReceivedCapabilities()
+		pcinitiateMessage, err = pcep.NewPCInitiateMessage(srpID, srPolicy,
+			pcep.VendorSpecific(ss.pccType), pcep.OriginatorASN(ss.asn), pcep.OriginatorAddr(ss.localAddr()),
+			pcep.LocalCapabilities(localCaps),
+			pcep.PeerColorCapability(pcep.HasColorCapability(peerCaps)),
+			pcep.SRPolicyAssociation(pcep.SRPolicyAssociationNegotiated(localCaps, peerCaps)))
 	}
 
 	if err != nil {
