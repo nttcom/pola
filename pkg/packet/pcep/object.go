@@ -719,6 +719,18 @@ func (o *SrpObject) DecodeFromBytes(typ ObjectType, objectBody []uint8) error {
 	return nil
 }
 
+// PathSetupType returns the PATH-SETUP-TYPE TLV value (RFC 8408 §3),
+// or RSVP-TE and false if the TLV is absent.
+func (o *SrpObject) PathSetupType() (Pst, bool) {
+	for _, tlv := range o.TLVs {
+		if t, ok := tlv.(*PathSetupType); ok {
+			return t.PathSetupType, true
+		}
+	}
+
+	return PathSetupTypeRSVPTE, false
+}
+
 // Serialize encodes the SrpObject into bytes.
 func (o *SrpObject) Serialize() ([]uint8, error) {
 	byteFlags := make([]uint8, 4)
@@ -2359,6 +2371,30 @@ func (o *AssociationObject) Preference() uint32 {
 	}
 
 	return 0
+}
+
+// ExtendedAssociationID returns the first EXTENDED-ASSOCIATION-ID TLV
+// (RFC 8697 §6.1.4). Only the first occurrence is processed (RFC 9862 §4.5).
+func (o *AssociationObject) ExtendedAssociationID() *ExtendedAssociationID {
+	for _, tlv := range o.TLVs {
+		if t, ok := tlv.(*ExtendedAssociationID); ok {
+			return t
+		}
+	}
+
+	return nil
+}
+
+// CandidatePathIdentifier returns the first SRPOLICY-CPATH-ID TLV
+// (RFC 9862 §4.5.2). Only the first occurrence is processed (RFC 9862 §4.5).
+func (o *AssociationObject) CandidatePathIdentifier() *SRPolicyCandidatePathIdentifier {
+	for _, tlv := range o.TLVs {
+		if t, ok := tlv.(*SRPolicyCandidatePathIdentifier); ok {
+			return t
+		}
+	}
+
+	return nil
 }
 
 // Endpoint returns the SR Policy endpoint address, or the zero Addr if it is not present.

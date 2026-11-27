@@ -126,18 +126,42 @@ func (c *fakeConn) SetDeadline(_ time.Time) error      { return nil }
 func (c *fakeConn) SetWriteDeadline(_ time.Time) error { return nil }
 func (c *fakeConn) SetReadDeadline(_ time.Time) error  { return c.setReadDeadlineErr }
 
-// newTestStateReport builds a PCRpt state report for an SR-MPLS policy with an explicit path.
+// matchAssociationSourceToSender sets the Association Source to the LSP sender
+// address, as required by RFC 9862 §4.4.
+func matchAssociationSourceToSender(sr *pcep.StateReport) {
+	for _, assoc := range sr.AssociationObjects {
+		if assoc != nil && assoc.AssocType == pcep.AssocTypeSRPolicyAssociation {
+			assoc.AssocSrc = sr.LSPObject.SrcAddr
+		}
+	}
+}
+
+// testSRPAColor is the color of the SR Policy Association built by newTestStateReport.
+const testSRPAColor uint32 = 100
+
 func newTestStateReport(t *testing.T, plspID, srpID uint32) *pcep.StateReport {
 	t.Helper()
 
 	sr := pcep.NewStateReport()
-	sr.AssociationObjects = []*pcep.AssociationObject{{AssocType: pcep.AssocTypeSRPolicyAssociation}}
 
 	sr.SrpObject.SrpID = srpID
 	sr.LSPObject.PlspID = plspID
 	sr.LSPObject.Name = "pe01-policy1"
 	sr.LSPObject.SrcAddr = netip.MustParseAddr("10.255.0.1")
 	sr.LSPObject.DstAddr = netip.MustParseAddr("10.255.0.2")
+
+	// The Association Source matches the LSP sender (RFC 9862 §4.4).
+	// The Discriminator is unique per PLSP-ID (RFC 9862 §4.2).
+	assoc, err := pcep.NewAssociationObject(sr.LSPObject.SrcAddr, sr.LSPObject.DstAddr, testSRPAColor, 0)
+	require.NoError(t, err)
+
+	for _, tlv := range assoc.TLVs {
+		if cpath, ok := tlv.(*pcep.SRPolicyCandidatePathIdentifier); ok {
+			cpath.Discriminator = plspID
+		}
+	}
+
+	sr.AssociationObjects = []*pcep.AssociationObject{assoc}
 	sr.LSPObject.OFlag = 0x02
 
 	for _, sid := range []uint32{16002, 16003} {
@@ -4556,6 +4580,7 @@ func TestHandleSRPolicyWithPLSPID_CreateEroFromSegmentListErrorIsPropagated(t *t
 
 	sr := newTestStateReport(t, 1, 0)
 	sr.LSPObject.SrcAddr = srcAddr
+	matchAssociationSourceToSender(sr)
 	sr.LSPObject.DstAddr = dstAddr
 
 	require.Error(t, ss.handleStateReport(sr, pcep.NewPCRptMessage()))
@@ -4586,6 +4611,7 @@ func TestHandleSRPolicyWithPLSPID_ComputesPathFromTED(t *testing.T) {
 
 	sr := newTestStateReport(t, 1, 0)
 	sr.LSPObject.SrcAddr = srcAddr
+	matchAssociationSourceToSender(sr)
 	sr.LSPObject.DstAddr = dstAddr
 
 	require.NoError(t, ss.handleStateReport(sr, pcep.NewPCRptMessage()))
@@ -4615,6 +4641,7 @@ func TestHandleSRPolicyWithPLSPID_EmptyComputedPathIsRejected(t *testing.T) {
 
 	sr := newTestStateReport(t, 1, 0)
 	sr.LSPObject.SrcAddr = selfAddr
+	matchAssociationSourceToSender(sr)
 	sr.LSPObject.DstAddr = selfAddr
 
 	require.Error(t, ss.handleStateReport(sr, pcep.NewPCRptMessage()))
@@ -4643,6 +4670,7 @@ func TestHandleSRPolicyWithPLSPID_SendPCUpdateFailureIsPropagated(t *testing.T) 
 
 	sr := newTestStateReport(t, 1, 0)
 	sr.LSPObject.SrcAddr = srcAddr
+	matchAssociationSourceToSender(sr)
 	sr.LSPObject.DstAddr = dstAddr
 
 	require.Error(t, ss.handleStateReport(sr, pcep.NewPCRptMessage()))
@@ -4668,6 +4696,7 @@ func newStoredDynamicSession(t *testing.T, dyn *table.DynamicPath) (*Session, *p
 
 	sr := newTestStateReport(t, 1, 0)
 	sr.LSPObject.SrcAddr = srcAddr
+	matchAssociationSourceToSender(sr)
 	sr.LSPObject.DstAddr = dstAddr
 
 	return ss, sr
@@ -4830,6 +4859,7 @@ func TestPlaneFromReport(t *testing.T) {
 
 		sr := newTestStateReport(t, 1, 0)
 		sr.LSPObject.SrcAddr = netip.MustParseAddr("10.0.0.1")
+		matchAssociationSourceToSender(sr)
 		sr.LSPObject.DstAddr = netip.MustParseAddr("10.0.0.2")
 
 		plane, err := ss.planeFromReport(sr)
@@ -4843,6 +4873,7 @@ func TestPlaneFromReport(t *testing.T) {
 		ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), &table.LsTED{Nodes: map[string]*table.LsNode{}}, 0)
 		sr := newTestStateReport(t, 1, 0)
 		sr.LSPObject.SrcAddr = netip.MustParseAddr("10.0.0.1")
+		matchAssociationSourceToSender(sr)
 		sr.LSPObject.DstAddr = netip.MustParseAddr("10.0.0.2")
 		require.NoError(t, ss.RegisterSRPolicy(sr))
 
@@ -4865,6 +4896,7 @@ func TestPlaneFromReport(t *testing.T) {
 
 		sr := newTestStateReport(t, 1, 0)
 		sr.LSPObject.SrcAddr = netip.MustParseAddr("10.0.0.1")
+		matchAssociationSourceToSender(sr)
 		sr.LSPObject.DstAddr = netip.MustParseAddr("10.0.0.2")
 		require.NoError(t, ss.RegisterSRPolicy(sr))
 
@@ -4882,6 +4914,7 @@ func TestPlaneFromReport(t *testing.T) {
 
 		sr := newTestStateReport(t, 1, 0)
 		sr.LSPObject.SrcAddr = netip.MustParseAddr("10.0.0.1")
+		matchAssociationSourceToSender(sr)
 		sr.LSPObject.DstAddr = netip.MustParseAddr("2001:db8::1")
 
 		_, err := ss.planeFromReport(sr)
@@ -4925,11 +4958,10 @@ func TestResolveColorPreference_AssociationColorTakesPrecedence(t *testing.T) {
 
 	sr := newTestStateReport(t, 1, 0)
 	sr.LSPObject.TLVs = append(sr.LSPObject.TLVs, &pcep.Color{Color: 999})
-	sr.AssociationObjects[0].TLVs = append(
-		sr.AssociationObjects[0].TLVs,
+	sr.AssociationObjects[0].TLVs = []pcep.TLVInterface{
 		pcep.NewExtendedAssociationID(55, netip.Addr{}),
 		&pcep.SRPolicyCandidatePathPreference{Preference: 33},
-	)
+	}
 
 	color, preference := ss.resolveColorPreference(sr)
 	assert.Equal(t, uint32(55), color, "Association color must take precedence over the LSP color TLV")
@@ -5000,6 +5032,7 @@ func TestUpdateOrCreatePolicy_InvalidSrcAddr(t *testing.T) {
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), nil, 0)
 	sr := newTestStateReport(t, 1, 0)
 	sr.LSPObject.SrcAddr = netip.Addr{}
+	sr.AssociationObjects[0].AssocSrc = netip.Addr{}
 
 	err := ss.updateOrCreatePolicy(sr, sr.EroObject.ToSegmentList(), 0, 0, table.PolicyUp)
 	assert.Error(t, err)
@@ -5011,8 +5044,9 @@ func TestUpdateOrCreatePolicy_DstAddrFallsBackToAssociationEndpoint(t *testing.T
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), nil, 0)
 	sr := newTestStateReport(t, 1, 0)
 	sr.LSPObject.DstAddr = netip.Addr{}
-	sr.AssociationObjects[0].TLVs = append(sr.AssociationObjects[0].TLVs,
-		pcep.NewExtendedAssociationID(0, netip.MustParseAddr("192.0.2.20")))
+	sr.AssociationObjects[0].TLVs = []pcep.TLVInterface{
+		pcep.NewExtendedAssociationID(0, netip.MustParseAddr("192.0.2.20")),
+	}
 
 	require.NoError(t, ss.updateOrCreatePolicy(sr, sr.EroObject.ToSegmentList(), 0, 0, table.PolicyUp))
 
@@ -5027,6 +5061,7 @@ func TestUpdateOrCreatePolicy_InvalidDstAddr(t *testing.T) {
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), nil, 0)
 	sr := newTestStateReport(t, 1, 0)
 	sr.LSPObject.DstAddr = netip.Addr{}
+	sr.AssociationObjects[0].TLVs = nil
 
 	err := ss.updateOrCreatePolicy(sr, sr.EroObject.ToSegmentList(), 0, 0, table.PolicyUp)
 	assert.Error(t, err)
@@ -5607,9 +5642,11 @@ func TestHandleStateReport_UnsupportedAssocTypeIsIgnoredForSRPolicySemantics(t *
 		},
 		{
 			AssocType: pcep.AssocTypeSRPolicyAssociation,
+			AssocID:   1,
 			AssocSrc:  netip.MustParseAddr("192.0.2.1"),
 			TLVs: []pcep.TLVInterface{
 				pcep.NewExtendedAssociationID(55, netip.MustParseAddr("192.0.2.2")),
+				&pcep.SRPolicyCandidatePathIdentifier{ProtocolOrigin: pcep.ProtocolOriginPCEP, OriginatorAddr: netip.MustParseAddr("192.0.2.1"), Discriminator: 1},
 				&pcep.SRPolicyCandidatePathPreference{Preference: 33},
 			},
 		},
@@ -5639,7 +5676,7 @@ func TestHandleStateReport_EveryUnsupportedAssocTypeIsReported(t *testing.T) {
 	sr := newTestStateReport(t, 1, 0)
 	sr.AssociationObjects = []*pcep.AssociationObject{
 		{AssocType: pcep.AssocTypeDisjointAssociation},
-		{AssocType: pcep.AssocTypeSRPolicyAssociation},
+		sr.AssociationObjects[0],
 		{AssocType: pcep.AssocTypePolicyAssociation},
 	}
 

@@ -2368,3 +2368,36 @@ func TestNewRSVPIPv4PrefixEroSubobject_Errors(t *testing.T) {
 		})
 	}
 }
+
+func TestAssociationObject_FirstTLVInstanceIsProcessed(t *testing.T) {
+	t.Parallel()
+
+	first := pcep.NewExtendedAssociationID(1, netip.MustParseAddr("192.0.2.1"))
+	firstCPath := &pcep.SRPolicyCandidatePathIdentifier{Discriminator: 1}
+	assoc := &pcep.AssociationObject{TLVs: []pcep.TLVInterface{
+		firstCPath,
+		first,
+		pcep.NewExtendedAssociationID(2, netip.MustParseAddr("192.0.2.2")),
+		&pcep.SRPolicyCandidatePathIdentifier{Discriminator: 2},
+	}}
+
+	assert.Same(t, first, assoc.ExtendedAssociationID())
+	assert.Same(t, firstCPath, assoc.CandidatePathIdentifier())
+
+	empty := &pcep.AssociationObject{}
+	assert.Nil(t, empty.ExtendedAssociationID())
+	assert.Nil(t, empty.CandidatePathIdentifier())
+}
+
+func TestSrpObject_PathSetupType(t *testing.T) {
+	t.Parallel()
+
+	pst, ok := (&pcep.SrpObject{}).PathSetupType()
+	assert.False(t, ok)
+	assert.Equal(t, pcep.PathSetupTypeRSVPTE, pst, "an absent TLV means RSVP-TE (RFC 8408 §3)")
+
+	srp := &pcep.SrpObject{TLVs: []pcep.TLVInterface{&pcep.PathSetupType{PathSetupType: pcep.PathSetupTypeSRv6TE}}}
+	pst, ok = srp.PathSetupType()
+	assert.True(t, ok)
+	assert.Equal(t, pcep.PathSetupTypeSRv6TE, pst)
+}

@@ -132,6 +132,26 @@ func TestSendPCInitiate_WireEncodingFollowsNegotiatedCapabilities(t *testing.T) 
 			peerCaps:      []pcep.CapabilityInterface{peerColorCap, srMPLSPeerPST(), peerJuniperList},
 			wantAssocType: pcep.AssocTypeSRPolicyAssociationJuniper,
 		},
+		// RFC 9862 §4 requires the SR Policy Association for every SR Policy LSP
+		// when negotiated, even if a legacy association type is also advertised.
+		"CiscoLegacyWithSRPANegotiated": {
+			peerCaps: []pcep.CapabilityInterface{
+				peerColorCap, srMPLSPeerPST(),
+				&pcep.AssocTypeList{AssocTypes: []pcep.AssocType{pcep.AssocTypeSRPolicyAssociation, pcep.AssocTypeSRPolicyAssociationCisco}},
+				&pcep.SRPolicyCapability{},
+			},
+			wantAssocType: pcep.AssocTypeSRPolicyAssociation,
+			wantVendor:    true,
+		},
+		"JuniperLegacyWithSRPANegotiated": {
+			peerCaps: []pcep.CapabilityInterface{
+				peerColorCap, srMPLSPeerPST(),
+				&pcep.AssocTypeList{AssocTypes: []pcep.AssocType{pcep.AssocTypeSRPolicyAssociation, pcep.AssocTypeSRPolicyAssociationJuniper}},
+				&pcep.SRPolicyCapability{},
+			},
+			wantAssocType: pcep.AssocTypeSRPolicyAssociation,
+			wantVendor:    true,
+		},
 	}
 
 	for name, tt := range cases {

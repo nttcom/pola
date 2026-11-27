@@ -40,6 +40,7 @@ func newSyncTestReport(t *testing.T, plspID uint32) *pcep.StateReport {
 
 	sr := newTestStateReport(t, plspID, 0)
 	sr.LSPObject.SrcAddr = syncTestSrc
+	matchAssociationSourceToSender(sr)
 	sr.LSPObject.DstAddr = syncTestDst
 
 	return sr

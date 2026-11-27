@@ -73,9 +73,17 @@ const (
 	pcepErrorTypeInvalidPathSetupType     uint8 = 21
 	pcepErrorValueMismatchedPathSetupType uint8 = 2
 
-	// Association Error (RFC 8697 §6.4).
-	pcepErrorTypeAssociationError             uint8 = 26
-	pcepErrorValueAssociationTypeNotSupported uint8 = 1
+	// Mandatory Object Missing (RFC 5440 §7.15, RFC 9862 §6.3).
+	pcepErrorTypeMandatoryObjectMissing       uint8 = 6
+	pcepErrorValueMissingSRPolicyMandatoryTLV uint8 = 21
+	pcepErrorValueMissingSRPolicyAssociation  uint8 = 22
+
+	// Association Error (RFC 8697 §6.4, RFC 9862 §6.3).
+	pcepErrorTypeAssociationError                 uint8 = 26
+	pcepErrorValueAssociationTypeNotSupported     uint8 = 1
+	pcepErrorValueCannotJoinAssociationGroup      uint8 = 7
+	pcepErrorValueSRPolicyIdentifierMismatch      uint8 = 20
+	pcepErrorValueSRPolicyCandidatePathIDMismatch uint8 = 21
 )
 
 // legacyAcceptedAssocTypes lists vendor-specific Association Types that are
@@ -260,6 +268,11 @@ type Session struct {
 
 	// reportMu serializes report handling and recomputation.
 	reportMu sync.Mutex
+
+	// srpaBindings records, per PLSP-ID, the SR Policy Association
+	// identifiers reported on this session (RFC 9862 §4.1, §4.2).
+	// Guarded by reportMu.
+	srpaBindings map[uint32]srpaBinding
 
 	// pendingMu guards pendingRecompute.
 	pendingMu        sync.Mutex
@@ -1370,6 +1383,10 @@ func (ss *Session) handleStateReport(sr *pcep.StateReport, message *pcep.PCRptMe
 		return err
 	}
 
+	if err := ss.validateSRPolicyAssociation(sr); err != nil {
+		return err
+	}
+
 	if sr.LSPObject.SFlag {
 		return ss.handleSynchronization(sr, message)
 	}
@@ -1429,8 +1446,15 @@ func (ss *Session) rejectUnsupportedAssocTypes(assocs []*pcep.AssociationObject)
 	return nil
 }
 
-// srPolicyAssociation returns the first accepted ASSOCIATION object.
+// srPolicyAssociation returns the RFC 9862 SR Policy Association if present.
+// Otherwise, it returns the first accepted vendor-specific association.
 func srPolicyAssociation(sr *pcep.StateReport) *pcep.AssociationObject {
+	for _, assoc := range sr.AssociationObjects {
+		if assoc != nil && assoc.AssocType == pcep.AssocTypeSRPolicyAssociation {
+			return assoc
+		}
+	}
+
 	for _, assoc := range sr.AssociationObjects {
 		if assoc != nil && slices.Contains(acceptedAssocTypes, assoc.AssocType) {
 			return assoc
@@ -1559,6 +1583,17 @@ func (ss *Session) LocalOpen() (OpenParams, bool) {
 	}
 
 	return *ss.localOpen, true
+}
+
+// srPolicyEncoding returns the SR Policy encoding used on this session.
+// RFC 9862 §4 requires the SR Policy Association for every SR Policy LSP
+// when SRPOLICY-CAPABILITY is negotiated, overriding legacy vendor encodings.
+func (ss *Session) srPolicyEncoding() pcep.PccType {
+	if pcep.SRPolicyAssociationNegotiated(ss.AdvertisedCapabilities(), ss.ReceivedCapabilities()) {
+		return pcep.RFCCompliant
+	}
+
+	return ss.PccType()
 }
 
 // PccOpen returns the session characteristics the PCC advertised.
@@ -2134,7 +2169,7 @@ func (ss *Session) validatePathSetupTypeForPeer(segmentList []table.Segment) err
 
 // Juniper legacy SR Policy encoding supports only IPv4 endpoints, even on IPv6 PCEP sessions (RFC 8697).
 func (ss *Session) validateEndpointFamilyForPeer(endpoint netip.Addr) error {
-	if ss.pccType == pcep.JuniperLegacy && !endpoint.Is4() {
+	if ss.srPolicyEncoding() == pcep.JuniperLegacy && !endpoint.Is4() {
 		return fmt.Errorf("the PCC uses Juniper legacy SR Policy encoding, which only supports IPv4 endpoints: got %s", endpoint)
 	}
 
@@ -2268,7 +2303,7 @@ func (ss *Session) SendPCInitiate(srPolicy table.SRPolicy, lspDelete bool) error
 	} else {
 		localCaps, peerCaps := ss.AdvertisedCapabilities(), ss.ReceivedCapabilities()
 		pcinitiateMessage, err = pcep.NewPCInitiateMessage(srpID, srPolicy,
-			pcep.VendorSpecific(ss.pccType), pcep.OriginatorASN(ss.asn), pcep.OriginatorAddr(ss.localAddr()),
+			pcep.VendorSpecific(ss.srPolicyEncoding()), pcep.OriginatorASN(ss.asn), pcep.OriginatorAddr(ss.localAddr()),
 			pcep.LocalCapabilities(localCaps),
 			pcep.PeerColorCapability(pcep.HasColorCapability(peerCaps)),
 			pcep.SRPolicyAssociation(pcep.SRPolicyAssociationNegotiated(localCaps, peerCaps)))
@@ -2335,7 +2370,7 @@ func (ss *Session) RegisterSRPolicy(sr *pcep.StateReport) error {
 
 // resolveColorPreference returns the color and preference for the SR Policy.
 func (ss *Session) resolveColorPreference(sr *pcep.StateReport) (color, preference uint32) {
-	if ss.pccType == pcep.CiscoLegacy {
+	if ss.srPolicyEncoding() == pcep.CiscoLegacy {
 		// Cisco legacy mode: get color and preference from Vendor Information Object
 		color = sr.VendorInformationObject.Color()
 		preference = sr.VendorInformationObject.Preference()
