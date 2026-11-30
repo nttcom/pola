@@ -19,8 +19,11 @@ The labs run the latest released `polad` image; the scenario tests run binaries 
 
 ## Vendor-specific encodings
 
-Pola sends the SR Policy Association (RFC 9862) only when it is negotiated in the Open messages.
-Otherwise, it uses a vendor-specific encoding selected by the association types in the PCC's `ASSOC-TYPE-LIST`: a Juniper `ASSOCIATION` object for association type `0xffe1`, and a Cisco `VENDOR-INFORMATION` object for all other PCCs.
+Pola sends the SR Policy Association (RFC 9862) when the PCC advertises the required capability in its Open message.
+As a compatibility exception, it also sends the association to PCCs that list the SR Policy Association type in `ASSOC-TYPE-LIST` but omit `SRPOLICY-CAPABILITY`, as Junos 25.2R1.9 does.
+
+Otherwise, Pola uses a vendor-specific encoding selected by the association types in the PCC's `ASSOC-TYPE-LIST`: a Juniper `ASSOCIATION` object for association type `0xffe1`, and a Cisco `VENDOR-INFORMATION` object for all other PCCs.
+
 See [What Pola sends]({{< ref "/docs/reference/standards#what-pola-sends" >}}) for the exact rules.
 
 The Juniper encoding supports IPv4 endpoints only: Pola refuses to initiate a policy with an IPv6 endpoint on such a PCC (`PCEP_REQUEST_FAILED`).

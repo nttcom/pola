@@ -153,7 +153,18 @@ func SRPolicyCapabilityExchanged(local, peer []CapabilityInterface) bool {
 // Association in ASSOC-TYPE-LIST (RFC 9862 §4) and carry
 // SRPOLICY-CAPABILITY (RFC 9862 §5.1).
 func SRPolicyAssociationNegotiated(local, peer []CapabilityInterface) bool {
-	return SRPolicyCapabilityExchanged(local, peer) &&
-		hasAssocType(local, AssocTypeSRPolicyAssociation) &&
+	return SRPolicyCapabilityExchanged(local, peer) && SRPolicyAssociationTypeExchanged(local, peer)
+}
+
+// SRPolicyAssociationTypeExchanged reports whether both Opens list SR Policy
+// Association in ASSOC-TYPE-LIST (RFC 8697 §3.4, RFC 9862 §4), regardless of
+// SRPOLICY-CAPABILITY.
+//
+// Implementations that predate RFC 9862, such as Junos 25.2R1.9, list the
+// association type but omit SRPOLICY-CAPABILITY. As an interoperability
+// fallback, Pola still sends and accepts the SR Policy Association on such
+// sessions; otherwise these PCCs would receive no color at all.
+func SRPolicyAssociationTypeExchanged(local, peer []CapabilityInterface) bool {
+	return hasAssocType(local, AssocTypeSRPolicyAssociation) &&
 		hasAssocType(peer, AssocTypeSRPolicyAssociation)
 }

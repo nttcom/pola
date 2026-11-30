@@ -18,9 +18,11 @@ import (
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	yaml "gopkg.in/yaml.v2"
 
 	pb "github.com/nttcom/pola/api/pola/v1"
 	"github.com/nttcom/pola/pkg/server"
+	"github.com/nttcom/pola/pkg/table"
 )
 
 func newTestSRPolicyAddCmd(client pb.PCEServiceClient) *cobra.Command {
@@ -443,6 +445,22 @@ func TestBuildCreateSRPolicyRequest(t *testing.T) {
 		require.Error(t, err)
 	})
 
+	t.Run("invalid dataPlane in explicit segment is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		p := srPolicy{
+			PCEPSessionAddr:  netip.MustParseAddr(testPeerAddr1),
+			HeadendRouterID:  testRouterID1,
+			EndpointRouterID: testRouterID2,
+			Color:            100,
+			CandidatePath:    candidatePath{Explicit: &explicitPath{SegmentList: []segment{{SID: "16003", DataPlane: "srv7"}}}},
+		}
+
+		_, err := buildCreateSRPolicyRequest(inputFormat{ASN: 65000, SRPolicy: p}, false)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "dataPlane")
+	})
+
 	t.Run("invalid underlayFamily is rejected", func(t *testing.T) {
 		t.Parallel()
 
@@ -599,24 +617,98 @@ func TestToPBSegment(t *testing.T) {
 	t.Parallel()
 
 	localIfaceID, remoteIfaceID := uint32(5), uint32(6)
-	got := toPBSegment(segment{
-		SID:               "16003",
-		LocalAddr:         testPeerAddr1,
-		RemoteAddr:        testPeerAddr2,
-		SIDStructure:      "32,16,0,80",
-		LocalInterfaceID:  &localIfaceID,
-		RemoteInterfaceID: &remoteIfaceID,
+
+	tests := []struct {
+		name string
+		in   segment
+		want *pb.Segment
+	}{
+		{
+			name: "SRv6 with every field",
+			in: segment{
+				SID:               "2001:db8:1005::",
+				LocalAddr:         "2001:db8::5",
+				RemoteAddr:        "2001:db8::6",
+				SIDStructure:      "32,16,0,80",
+				LocalInterfaceID:  &localIfaceID,
+				RemoteInterfaceID: &remoteIfaceID,
+				Behavior:          table.BehaviorUN,
+			},
+			want: &pb.Segment{
+				Sid:           "2001:db8:1005::",
+				LocalAddr:     "2001:db8::5",
+				RemoteAddr:    "2001:db8::6",
+				SidStructure:  "32,16,0,80",
+				LocalIfaceId:  &localIfaceID,
+				RemoteIfaceId: &remoteIfaceID,
+				Behavior:      uint32(table.BehaviorUN),
+			},
+		},
+		{
+			name: "SR-MPLS with SID absent",
+			in:   segment{LocalAddr: testPeerAddr1, RemoteAddr: testPeerAddr2, SIDAbsent: true, DataPlane: "sr-mpls"},
+			want: &pb.Segment{
+				LocalAddr: testPeerAddr1, RemoteAddr: testPeerAddr2, SidAbsent: true,
+				DataPlane: pb.DataPlane_DATA_PLANE_SR_MPLS,
+			},
+		},
+		{
+			name: "SRv6 with SID absent",
+			in:   segment{LocalAddr: "2001:db8::5", SIDAbsent: true, DataPlane: "srv6"},
+			want: &pb.Segment{LocalAddr: "2001:db8::5", SidAbsent: true, DataPlane: pb.DataPlane_DATA_PLANE_SRV6},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := toPBSegment(tt.in)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+
+	t.Run("invalid dataPlane", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := toPBSegment(segment{SID: "16003", DataPlane: "mpls"})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "dataPlane")
+	})
+}
+
+func TestSegmentYAMLKeys(t *testing.T) {
+	t.Parallel()
+
+	t.Run("behavior and sidAbsent", func(t *testing.T) {
+		t.Parallel()
+
+		// 0x0030 is uN (End with NEXT-CSID, RFC 9800).
+		require.Equal(t, uint16(0x0030), table.BehaviorUN)
+
+		var got explicitPath
+		require.NoError(t, yaml.Unmarshal([]byte("segmentList:\n"+
+			"  - sid: \"2001:db8:1005::\"\n"+
+			"    behavior: 0x0030\n"+
+			"  - localAddr: 192.0.2.3\n"+
+			"    sidAbsent: true\n"+
+			"    dataPlane: sr-mpls\n"), &got))
+
+		require.Len(t, got.SegmentList, 2)
+		assert.Equal(t, table.BehaviorUN, got.SegmentList[0].Behavior)
+		assert.False(t, got.SegmentList[0].SIDAbsent)
+		assert.Empty(t, got.SegmentList[1].SID)
+		assert.True(t, got.SegmentList[1].SIDAbsent)
+		assert.Equal(t, "sr-mpls", got.SegmentList[1].DataPlane)
 	})
 
-	want := &pb.Segment{
-		Sid:           "16003",
-		LocalAddr:     testPeerAddr1,
-		RemoteAddr:    testPeerAddr2,
-		SidStructure:  "32,16,0,80",
-		LocalIfaceId:  &localIfaceID,
-		RemoteIfaceId: &remoteIfaceID,
-	}
-	assert.Equal(t, want, got)
+	t.Run("behavior beyond 16 bits is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		var got explicitPath
+		require.Error(t, yaml.Unmarshal([]byte("segmentList:\n  - sid: \"2001:db8:1005::\"\n    behavior: 65536\n"), &got))
+	})
 }
 
 func TestParseAddressFamily(t *testing.T) {

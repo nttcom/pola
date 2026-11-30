@@ -437,9 +437,14 @@ func toPBPolicyState(state table.PolicyState) pb.SRPolicyState {
 }
 
 func convertSegment(seg table.Segment) *pb.Segment {
-	pbSeg := &pb.Segment{Sid: seg.SidString()}
+	pbSeg := &pb.Segment{Sid: seg.SidString(), DataPlane: dataPlaneToPB(seg)}
 	switch v := seg.(type) {
 	case table.SegmentSRv6:
+		if v.SidAbsent {
+			pbSeg.Sid = ""
+			pbSeg.SidAbsent = true
+		}
+
 		if v.LocalAddr.IsValid() {
 			pbSeg.LocalAddr = v.LocalAddr.String()
 		}
@@ -463,7 +468,11 @@ func convertSegment(seg table.Segment) *pb.Segment {
 			pbSeg.RemoteAddr = v.RemoteAddr.String()
 		}
 
-		pbSeg.SidAbsent = v.SidAbsent
+		if v.SidAbsent {
+			pbSeg.Sid = ""
+			pbSeg.SidAbsent = true
+		}
+
 		setPBIfaceIDs(pbSeg, v.LocalIfaceID, v.RemoteIfaceID)
 	}
 

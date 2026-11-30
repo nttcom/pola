@@ -4,7 +4,6 @@
 // see https://github.com/nttcom/pola/blob/main/LICENSE
 
 // Command sr-policy-delete deletes an SR Policy.
-// The policy is identified by PeerAddr, Color, Endpoint and PolicyName.
 package main
 
 import (

@@ -199,20 +199,53 @@ func TestSegmentFromPB_SRMPLS_IfaceIDs(t *testing.T) {
 	assert.Equal(t, remoteIfaceID, *mplsSeg.RemoteIfaceID)
 }
 
-func TestSegmentFromPB_SRMPLS_SidAbsent(t *testing.T) {
+func TestSegmentFromPB_SidAbsent(t *testing.T) {
 	t.Parallel()
 
-	seg, err := segmentFromPB(&pb.Segment{
-		Sid:       "0",
-		LocalAddr: testIPv4Addr1,
-		SidAbsent: true,
-	})
-	require.NoError(t, err)
+	t.Run("SR-MPLS", func(t *testing.T) {
+		t.Parallel()
 
-	mplsSeg, ok := seg.(table.SegmentSRMPLS)
-	require.Truef(t, ok, "segment type: got %T, want table.SegmentSRMPLS", seg)
-	assert.True(t, mplsSeg.SidAbsent)
-	assert.Equal(t, testIPv4Addr1, mplsSeg.LocalAddr.String())
+		// SID is ignored when sid_absent is set.
+		for _, sid := range []string{"", "0"} {
+			seg, err := segmentFromPB(&pb.Segment{
+				Sid:       sid,
+				LocalAddr: testIPv4Addr1,
+				SidAbsent: true,
+				DataPlane: pb.DataPlane_DATA_PLANE_SR_MPLS,
+			})
+			require.NoError(t, err)
+
+			mplsSeg, ok := seg.(table.SegmentSRMPLS)
+			require.Truef(t, ok, "segment type: got %T, want table.SegmentSRMPLS", seg)
+			assert.True(t, mplsSeg.SidAbsent)
+			assert.Equal(t, testIPv4Addr1, mplsSeg.LocalAddr.String())
+		}
+	})
+
+	t.Run("SRv6", func(t *testing.T) {
+		t.Parallel()
+
+		seg, err := segmentFromPB(&pb.Segment{
+			LocalAddr: "2001:db8::5",
+			SidAbsent: true,
+			Behavior:  uint32(table.BehaviorEND),
+			DataPlane: pb.DataPlane_DATA_PLANE_SRV6,
+		})
+		require.NoError(t, err)
+
+		srv6Seg, ok := seg.(table.SegmentSRv6)
+		require.Truef(t, ok, "segment type: got %T, want table.SegmentSRv6", seg)
+		assert.True(t, srv6Seg.SidAbsent)
+		assert.Equal(t, "2001:db8::5", srv6Seg.LocalAddr.String())
+		assert.Equal(t, table.BehaviorEND, srv6Seg.Behavior)
+	})
+
+	t.Run("data plane missing", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := segmentFromPB(&pb.Segment{LocalAddr: testIPv4Addr1, SidAbsent: true})
+		require.Error(t, err)
+	})
 }
 
 func TestSegmentFromPB_SRv6(t *testing.T) {

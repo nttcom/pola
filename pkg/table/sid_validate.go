@@ -40,6 +40,20 @@ type SIDIndex struct {
 	// path-aware: (owner router ID, adj SID) → next-hop router ID
 	mplsAdjSIDNextHop map[adjKeyMPLS]string
 	srv6AdjSIDNextHop map[adjKeySRv6]string
+
+	// NAI lookups for SID-absent SR-MPLS segments (RFC 8664 §4.3.1).
+	// nodeAddrOwner maps host addresses to router IDs (ownerUnknown if ambiguous).
+	// adjNAINextHop maps adjacency NAIs and owner router IDs to next hops.
+	nodeAddrOwner map[netip.Addr]string
+	adjNAINextHop map[adjNAIKey]map[string]string
+}
+
+// adjNAIKey identifies an adjacency by interface addresses or, for link-local
+// adjacencies, by interface IDs.
+type adjNAIKey struct {
+	byIfaceID               bool
+	local, remote           netip.Addr
+	localIface, remoteIface uint32
 }
 
 // srv6Structure is the [Locator-Block, Locator-Node, Function] bit-length
@@ -84,6 +98,8 @@ func NewSIDIndex(ted *LsTED) *SIDIndex {
 		srv6NodeSIDOwner:  map[netip.Addr]string{},
 		mplsAdjSIDNextHop: map[adjKeyMPLS]string{},
 		srv6AdjSIDNextHop: map[adjKeySRv6]string{},
+		nodeAddrOwner:     map[netip.Addr]string{},
+		adjNAINextHop:     map[adjNAIKey]map[string]string{},
 	}
 	if ted == nil {
 		return idx
@@ -97,9 +113,145 @@ func NewSIDIndex(ted *LsTED) *SIDIndex {
 		idx.addNodePrefixSIDs(node)
 		idx.addLinkSIDs(node)
 		idx.addSRv6NodeSIDs(node)
+		idx.addNodeNAIs(node)
+		idx.addAdjNAIs(node)
 	}
 
 	return idx
+}
+
+// addNodeNAIs registers the node's host addresses as node NAIs.
+func (idx *SIDIndex) addNodeNAIs(node *LsNode) {
+	for _, p := range node.Prefixes {
+		if p != nil && p.Prefix.IsValid() && p.Prefix.IsSingleIP() {
+			mergeSIDOwner(idx.nodeAddrOwner, p.Prefix.Addr(), node.RouterID)
+		}
+	}
+}
+
+// addAdjNAIs registers adjacency NAIs using endpoint address pairs
+// and interface-ID pairs.
+func (idx *SIDIndex) addAdjNAIs(node *LsNode) {
+	for _, l := range node.Links {
+		if l == nil || l.Remote.Node == nil {
+			continue
+		}
+
+		var keys []adjNAIKey
+
+		if l.Local.IPv4.IsValid() && l.Remote.IPv4.IsValid() {
+			keys = append(keys, adjNAIKey{local: l.Local.IPv4, remote: l.Remote.IPv4})
+		}
+
+		if l.Local.IPv6.IsValid() && l.Remote.IPv6.IsValid() {
+			keys = append(keys, adjNAIKey{local: l.Local.IPv6, remote: l.Remote.IPv6})
+		}
+
+		if l.Local.InterfaceID != nil && l.Remote.InterfaceID != nil {
+			keys = append(keys, adjNAIKey{byIfaceID: true, localIface: *l.Local.InterfaceID, remoteIface: *l.Remote.InterfaceID})
+		}
+
+		for _, k := range keys {
+			hops, ok := idx.adjNAINextHop[k]
+			if !ok {
+				hops = map[string]string{}
+				idx.adjNAINextHop[k] = hops
+			}
+
+			mergeSIDOwner(hops, node.RouterID, l.Remote.Node.RouterID)
+		}
+	}
+}
+
+// segmentNAI holds the node or adjacency NAI of a SID-absent segment.
+// Interface IDs identify link-local adjacencies (RFC 8664 NAI type 6).
+type segmentNAI struct {
+	local, remote           netip.Addr
+	localIface, remoteIface *uint32
+}
+
+func (n segmentNAI) adjKey() adjNAIKey {
+	if n.localIface != nil && n.remoteIface != nil {
+		return adjNAIKey{byIfaceID: true, localIface: *n.localIface, remoteIface: *n.remoteIface}
+	}
+
+	return adjNAIKey{local: n.local, remote: n.remote}
+}
+
+func (n segmentNAI) String() string {
+	if !n.remote.IsValid() {
+		return n.local.String()
+	}
+
+	if n.localIface != nil && n.remoteIface != nil {
+		return fmt.Sprintf("%s(%d)->%s(%d)", n.local, *n.localIface, n.remote, *n.remoteIface)
+	}
+
+	return fmt.Sprintf("%s->%s", n.local, n.remote)
+}
+
+// sidAbsentNAI returns the NAI of a SID-absent segment, or false if seg is not one.
+func sidAbsentNAI(seg Segment) (segmentNAI, bool) {
+	switch s := seg.(type) {
+	case SegmentSRMPLS:
+		return segmentNAI{s.LocalAddr, s.RemoteAddr, s.LocalIfaceID, s.RemoteIfaceID}, s.SidAbsent
+	case SegmentSRv6:
+		return segmentNAI{s.LocalAddr, s.RemoteAddr, s.LocalIfaceID, s.RemoteIfaceID}, s.SidAbsent
+	default:
+		return segmentNAI{}, false
+	}
+}
+
+// hasNAI reports whether the TED has an entry for the segment's NAI.
+func (idx *SIDIndex) hasNAI(n segmentNAI) bool {
+	if !n.remote.IsValid() {
+		_, ok := idx.nodeAddrOwner[n.local]
+		return ok
+	}
+
+	_, ok := idx.adjNAINextHop[n.adjKey()]
+
+	return ok
+}
+
+// nextHopNAI resolves a SID-absent segment by its NAI, as the PCC does.
+// A node NAI resolves to the node advertising the address; an adjacency NAI
+// resolves only if it belongs to owner or has a single possible owner.
+func (idx *SIDIndex) nextHopNAI(owner string, n segmentNAI) (string, error) {
+	if !n.local.IsValid() {
+		return "", errors.New("SID-absent segment has no NAI")
+	}
+
+	if !n.remote.IsValid() {
+		next, ok := idx.nodeAddrOwner[n.local]
+		if !ok {
+			return "", fmt.Errorf("node NAI %s not found in TED", n)
+		}
+
+		return next, nil
+	}
+
+	hops, ok := idx.adjNAINextHop[n.adjKey()]
+	if !ok {
+		return "", fmt.Errorf("adjacency NAI %s not found in TED", n)
+	}
+
+	if owner != ownerUnknown {
+		next, ok := hops[owner]
+		if !ok {
+			return "", fmt.Errorf("%s does not have adjacency NAI %s", owner, n)
+		}
+
+		return next, nil
+	}
+
+	if len(hops) == 1 {
+		for _, next := range hops {
+			return next, nil
+		}
+	}
+
+	return ownerUnknown, nil
 }
 
 // addNodePrefixSIDs registers SR-MPLS prefix SIDs.
@@ -265,9 +417,14 @@ func (idx *SIDIndex) mergeSRv6Locator(p netip.Prefix, owner string, structure sr
 
 // Has reports whether the TED knows about seg.
 func (idx *SIDIndex) Has(seg Segment) bool {
+	if nai, absent := sidAbsentNAI(seg); absent {
+		return idx.hasNAI(nai)
+	}
+
 	switch s := seg.(type) {
 	case SegmentSRMPLS:
 		_, ok := idx.mplsSIDs[s.Sid]
+
 		return ok
 	case SegmentSRv6:
 		return idx.hasSRv6(s)
@@ -323,6 +480,10 @@ func (idx *SIDIndex) lookupSRv6Locator(addr netip.Addr, maxBits int) (srv6Locato
 // NextHop returns the next-hop router ID after traversing seg from owner.
 // Node SIDs resolve to their owning router; adjacency SIDs must belong to owner.
 func (idx *SIDIndex) NextHop(owner string, seg Segment) (string, error) {
+	if nai, absent := sidAbsentNAI(seg); absent {
+		return idx.nextHopNAI(owner, nai)
+	}
+
 	switch s := seg.(type) {
 	case SegmentSRMPLS:
 		return idx.nextHopMPLS(owner, s)
@@ -581,7 +742,7 @@ func OutOfRangeSRMPLSLabels(segmentList []Segment) []MissingSegment {
 
 	for i, segment := range segmentList {
 		seg, ok := segment.(SegmentSRMPLS)
-		if !ok || seg.Sid <= MPLSLabelMax {
+		if !ok || seg.SidAbsent || seg.Sid <= MPLSLabelMax {
 			continue
 		}
 

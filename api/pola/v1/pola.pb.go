@@ -515,17 +515,24 @@ func (MetricType) EnumDescriptor() ([]byte, []int) {
 }
 
 type Segment struct {
-	state        protoimpl.MessageState `protogen:"open.v1"`
-	Sid          string                 `protobuf:"bytes,1,opt,name=sid,proto3" json:"sid,omitempty"`
-	SidStructure string                 `protobuf:"bytes,2,opt,name=sid_structure,json=sidStructure,proto3" json:"sid_structure,omitempty"`
-	LocalAddr    string                 `protobuf:"bytes,3,opt,name=local_addr,json=localAddr,proto3" json:"local_addr,omitempty"`
-	RemoteAddr   string                 `protobuf:"bytes,4,opt,name=remote_addr,json=remoteAddr,proto3" json:"remote_addr,omitempty"`
-	SidAbsent    bool                   `protobuf:"varint,5,opt,name=sid_absent,json=sidAbsent,proto3" json:"sid_absent,omitempty"`
-	// SRv6 endpoint behavior advertised by the TED (RFC 9603 §4.3.1).
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// MPLS label or SRv6 SID. Must be empty when sid_absent is set.
+	Sid string `protobuf:"bytes,1,opt,name=sid,proto3" json:"sid,omitempty"`
+	// SRv6 only; rejected for SR-MPLS segments.
+	SidStructure string `protobuf:"bytes,2,opt,name=sid_structure,json=sidStructure,proto3" json:"sid_structure,omitempty"`
+	LocalAddr    string `protobuf:"bytes,3,opt,name=local_addr,json=localAddr,proto3" json:"local_addr,omitempty"`
+	RemoteAddr   string `protobuf:"bytes,4,opt,name=remote_addr,json=remoteAddr,proto3" json:"remote_addr,omitempty"`
+	// Sends the segment without a SID (S flag, RFC 8664 §4.3.1 / RFC 9603 §4.3.1).
+	// Requires local_addr and data_plane to identify the NAI and segment type.
+	SidAbsent bool `protobuf:"varint,5,opt,name=sid_absent,json=sidAbsent,proto3" json:"sid_absent,omitempty"`
+	// SRv6 endpoint behavior (RFC 9603 §4.3.1); 0 derives it. Rejected for SR-MPLS segments.
 	Behavior uint32 `protobuf:"varint,6,opt,name=behavior,proto3" json:"behavior,omitempty"`
 	// Interface ID for link-local NAI scoping (RFC 8664/9603 §4.3.1).
 	LocalIfaceId  *uint32 `protobuf:"varint,7,opt,name=local_iface_id,json=localIfaceId,proto3,oneof" json:"local_iface_id,omitempty"`
 	RemoteIfaceId *uint32 `protobuf:"varint,8,opt,name=remote_iface_id,json=remoteIfaceId,proto3,oneof" json:"remote_iface_id,omitempty"`
+	// Required with sid_absent. Otherwise optional, and must match the SID's
+	// family when set. Always populated in responses.
+	DataPlane     DataPlane `protobuf:"varint,9,opt,name=data_plane,json=dataPlane,proto3,enum=api.pola.v1.DataPlane" json:"data_plane,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -614,6 +621,13 @@ func (x *Segment) GetRemoteIfaceId() uint32 {
 		return *x.RemoteIfaceId
 	}
 	return 0
+}
+
+func (x *Segment) GetDataPlane() DataPlane {
+	if x != nil {
+		return x.DataPlane
+	}
+	return DataPlane_DATA_PLANE_UNSPECIFIED
 }
 
 type Waypoint struct {
@@ -3636,7 +3650,7 @@ var File_api_pola_v1_pola_proto protoreflect.FileDescriptor
 
 const file_api_pola_v1_pola_proto_rawDesc = "" +
 	"\n" +
-	"\x16api/pola/v1/pola.proto\x12\vapi.pola.v1\"\xba\x02\n" +
+	"\x16api/pola/v1/pola.proto\x12\vapi.pola.v1\"\xf1\x02\n" +
 	"\aSegment\x12\x10\n" +
 	"\x03sid\x18\x01 \x01(\tR\x03sid\x12#\n" +
 	"\rsid_structure\x18\x02 \x01(\tR\fsidStructure\x12\x1d\n" +
@@ -3648,7 +3662,9 @@ const file_api_pola_v1_pola_proto_rawDesc = "" +
 	"sid_absent\x18\x05 \x01(\bR\tsidAbsent\x12\x1a\n" +
 	"\bbehavior\x18\x06 \x01(\rR\bbehavior\x12)\n" +
 	"\x0elocal_iface_id\x18\a \x01(\rH\x00R\flocalIfaceId\x88\x01\x01\x12+\n" +
-	"\x0fremote_iface_id\x18\b \x01(\rH\x01R\rremoteIfaceId\x88\x01\x01B\x11\n" +
+	"\x0fremote_iface_id\x18\b \x01(\rH\x01R\rremoteIfaceId\x88\x01\x01\x125\n" +
+	"\n" +
+	"data_plane\x18\t \x01(\x0e2\x16.api.pola.v1.DataPlaneR\tdataPlaneB\x11\n" +
 	"\x0f_local_iface_idB\x12\n" +
 	"\x10_remote_iface_id\"9\n" +
 	"\bWaypoint\x12\x1b\n" +
@@ -4022,91 +4038,92 @@ var file_api_pola_v1_pola_proto_goTypes = []any{
 	(*DeleteSessionResponse)(nil),       // 55: api.pola.v1.DeleteSessionResponse
 }
 var file_api_pola_v1_pola_proto_depIdxs = []int32{
-	8,  // 0: api.pola.v1.DynamicPath.metric:type_name -> api.pola.v1.MetricType
-	1,  // 1: api.pola.v1.DynamicPath.data_plane:type_name -> api.pola.v1.DataPlane
-	0,  // 2: api.pola.v1.DynamicPath.underlay_family:type_name -> api.pola.v1.AddressFamily
-	10, // 3: api.pola.v1.DynamicPath.waypoints:type_name -> api.pola.v1.Waypoint
-	9,  // 4: api.pola.v1.ExplicitPath.segment_list:type_name -> api.pola.v1.Segment
-	11, // 5: api.pola.v1.CandidatePath.dynamic:type_name -> api.pola.v1.DynamicPath
-	12, // 6: api.pola.v1.CandidatePath.explicit:type_name -> api.pola.v1.ExplicitPath
-	0,  // 7: api.pola.v1.SRPolicy.endpoint_family:type_name -> api.pola.v1.AddressFamily
-	13, // 8: api.pola.v1.SRPolicy.candidate_path:type_name -> api.pola.v1.CandidatePath
-	2,  // 9: api.pola.v1.SRPolicy.state:type_name -> api.pola.v1.SRPolicyState
-	9,  // 10: api.pola.v1.SRPolicy.segment_list:type_name -> api.pola.v1.Segment
-	14, // 11: api.pola.v1.CreateSRPolicyRequest.sr_policy:type_name -> api.pola.v1.SRPolicy
-	14, // 12: api.pola.v1.DeleteSRPolicyRequest.sr_policy:type_name -> api.pola.v1.SRPolicy
-	21, // 13: api.pola.v1.Srv6Capability.msds:type_name -> api.pola.v1.Msd
-	29, // 14: api.pola.v1.PathSetupTypeCapability.sub_capabilities:type_name -> api.pola.v1.Capability
-	5,  // 15: api.pola.v1.Capability.type:type_name -> api.pola.v1.CapabilityType
-	19, // 16: api.pola.v1.Capability.stateful:type_name -> api.pola.v1.StatefulCapability
-	20, // 17: api.pola.v1.Capability.sr:type_name -> api.pola.v1.SrCapability
-	22, // 18: api.pola.v1.Capability.srv6:type_name -> api.pola.v1.Srv6Capability
-	23, // 19: api.pola.v1.Capability.path_setup_type:type_name -> api.pola.v1.PathSetupTypeCapability
-	24, // 20: api.pola.v1.Capability.assoc_type_list:type_name -> api.pola.v1.AssocTypeListCapability
-	25, // 21: api.pola.v1.Capability.lsp_db_version:type_name -> api.pola.v1.LspDbVersionCapability
-	26, // 22: api.pola.v1.Capability.multipath:type_name -> api.pola.v1.MultipathCapability
-	27, // 23: api.pola.v1.Capability.vendor_information:type_name -> api.pola.v1.VendorInformationCapability
-	28, // 24: api.pola.v1.Capability.unknown:type_name -> api.pola.v1.UnknownCapability
-	32, // 25: api.pola.v1.SessionStats.keepalive:type_name -> api.pola.v1.MessageCounter
-	32, // 26: api.pola.v1.SessionStats.pcerr:type_name -> api.pola.v1.MessageCounter
-	32, // 27: api.pola.v1.SessionStats.pcntf:type_name -> api.pola.v1.MessageCounter
-	32, // 28: api.pola.v1.SessionStats.report:type_name -> api.pola.v1.MessageCounter
-	32, // 29: api.pola.v1.SessionStats.update:type_name -> api.pola.v1.MessageCounter
-	32, // 30: api.pola.v1.SessionStats.initiate:type_name -> api.pola.v1.MessageCounter
-	32, // 31: api.pola.v1.SessionStats.open:type_name -> api.pola.v1.MessageCounter
-	32, // 32: api.pola.v1.SessionStats.close:type_name -> api.pola.v1.MessageCounter
-	32, // 33: api.pola.v1.SessionStats.pcreq:type_name -> api.pola.v1.MessageCounter
-	32, // 34: api.pola.v1.SessionStats.pcrep:type_name -> api.pola.v1.MessageCounter
-	3,  // 35: api.pola.v1.Session.state:type_name -> api.pola.v1.SessionState
-	29, // 36: api.pola.v1.Session.local_capabilities:type_name -> api.pola.v1.Capability
-	4,  // 37: api.pola.v1.Session.pcc_type:type_name -> api.pola.v1.PccType
-	29, // 38: api.pola.v1.Session.peer_capabilities:type_name -> api.pola.v1.Capability
-	30, // 39: api.pola.v1.Session.local_timers:type_name -> api.pola.v1.SessionTimers
-	30, // 40: api.pola.v1.Session.peer_timers:type_name -> api.pola.v1.SessionTimers
-	31, // 41: api.pola.v1.Session.effective_timers:type_name -> api.pola.v1.EffectiveTimers
-	6,  // 42: api.pola.v1.Session.initiator:type_name -> api.pola.v1.SessionInitiator
-	7,  // 43: api.pola.v1.Session.sync_state:type_name -> api.pola.v1.LspDbSyncState
-	33, // 44: api.pola.v1.Session.stats:type_name -> api.pola.v1.SessionStats
-	3,  // 45: api.pola.v1.SRPolicySession.state:type_name -> api.pola.v1.SessionState
-	7,  // 46: api.pola.v1.SRPolicySession.sync_state:type_name -> api.pola.v1.LspDbSyncState
-	14, // 47: api.pola.v1.SRPolicySession.sr_policies:type_name -> api.pola.v1.SRPolicy
-	38, // 48: api.pola.v1.LsSrv6SID.sids:type_name -> api.pola.v1.SID
-	36, // 49: api.pola.v1.LsSrv6SID.endpoint_behavior:type_name -> api.pola.v1.EndpointBehavior
-	37, // 50: api.pola.v1.LsSrv6SID.sid_structure:type_name -> api.pola.v1.SidStructure
-	39, // 51: api.pola.v1.LsSrv6SID.multi_topo_ids:type_name -> api.pola.v1.MultiTopoID
-	8,  // 52: api.pola.v1.Metric.type:type_name -> api.pola.v1.MetricType
-	38, // 53: api.pola.v1.Srv6EndXSID.sids:type_name -> api.pola.v1.SID
-	37, // 54: api.pola.v1.Srv6EndXSID.sid_structure:type_name -> api.pola.v1.SidStructure
-	36, // 55: api.pola.v1.Srv6EndXSID.endpoint_behavior:type_name -> api.pola.v1.EndpointBehavior
-	0,  // 56: api.pola.v1.AdjSid.family:type_name -> api.pola.v1.AddressFamily
-	44, // 57: api.pola.v1.LsLink.local:type_name -> api.pola.v1.LsLinkEndpoint
-	44, // 58: api.pola.v1.LsLink.remote:type_name -> api.pola.v1.LsLinkEndpoint
-	42, // 59: api.pola.v1.LsLink.metrics:type_name -> api.pola.v1.Metric
-	45, // 60: api.pola.v1.LsLink.adj_sids:type_name -> api.pola.v1.AdjSid
-	43, // 61: api.pola.v1.LsLink.srv6_end_x_sids:type_name -> api.pola.v1.Srv6EndXSID
-	46, // 62: api.pola.v1.LsNode.links:type_name -> api.pola.v1.LsLink
-	41, // 63: api.pola.v1.LsNode.prefixes:type_name -> api.pola.v1.LsPrefix
-	40, // 64: api.pola.v1.LsNode.srv6_sids:type_name -> api.pola.v1.LsSrv6SID
-	34, // 65: api.pola.v1.GetSessionListResponse.sessions:type_name -> api.pola.v1.Session
-	35, // 66: api.pola.v1.GetSRPolicyListResponse.sessions:type_name -> api.pola.v1.SRPolicySession
-	47, // 67: api.pola.v1.GetTEDResponse.nodes:type_name -> api.pola.v1.LsNode
-	15, // 68: api.pola.v1.PCEService.CreateSRPolicy:input_type -> api.pola.v1.CreateSRPolicyRequest
-	17, // 69: api.pola.v1.PCEService.DeleteSRPolicy:input_type -> api.pola.v1.DeleteSRPolicyRequest
-	48, // 70: api.pola.v1.PCEService.GetSessionList:input_type -> api.pola.v1.GetSessionListRequest
-	50, // 71: api.pola.v1.PCEService.GetSRPolicyList:input_type -> api.pola.v1.GetSRPolicyListRequest
-	52, // 72: api.pola.v1.PCEService.GetTED:input_type -> api.pola.v1.GetTEDRequest
-	54, // 73: api.pola.v1.PCEService.DeleteSession:input_type -> api.pola.v1.DeleteSessionRequest
-	16, // 74: api.pola.v1.PCEService.CreateSRPolicy:output_type -> api.pola.v1.CreateSRPolicyResponse
-	18, // 75: api.pola.v1.PCEService.DeleteSRPolicy:output_type -> api.pola.v1.DeleteSRPolicyResponse
-	49, // 76: api.pola.v1.PCEService.GetSessionList:output_type -> api.pola.v1.GetSessionListResponse
-	51, // 77: api.pola.v1.PCEService.GetSRPolicyList:output_type -> api.pola.v1.GetSRPolicyListResponse
-	53, // 78: api.pola.v1.PCEService.GetTED:output_type -> api.pola.v1.GetTEDResponse
-	55, // 79: api.pola.v1.PCEService.DeleteSession:output_type -> api.pola.v1.DeleteSessionResponse
-	74, // [74:80] is the sub-list for method output_type
-	68, // [68:74] is the sub-list for method input_type
-	68, // [68:68] is the sub-list for extension type_name
-	68, // [68:68] is the sub-list for extension extendee
-	0,  // [0:68] is the sub-list for field type_name
+	1,  // 0: api.pola.v1.Segment.data_plane:type_name -> api.pola.v1.DataPlane
+	8,  // 1: api.pola.v1.DynamicPath.metric:type_name -> api.pola.v1.MetricType
+	1,  // 2: api.pola.v1.DynamicPath.data_plane:type_name -> api.pola.v1.DataPlane
+	0,  // 3: api.pola.v1.DynamicPath.underlay_family:type_name -> api.pola.v1.AddressFamily
+	10, // 4: api.pola.v1.DynamicPath.waypoints:type_name -> api.pola.v1.Waypoint
+	9,  // 5: api.pola.v1.ExplicitPath.segment_list:type_name -> api.pola.v1.Segment
+	11, // 6: api.pola.v1.CandidatePath.dynamic:type_name -> api.pola.v1.DynamicPath
+	12, // 7: api.pola.v1.CandidatePath.explicit:type_name -> api.pola.v1.ExplicitPath
+	0,  // 8: api.pola.v1.SRPolicy.endpoint_family:type_name -> api.pola.v1.AddressFamily
+	13, // 9: api.pola.v1.SRPolicy.candidate_path:type_name -> api.pola.v1.CandidatePath
+	2,  // 10: api.pola.v1.SRPolicy.state:type_name -> api.pola.v1.SRPolicyState
+	9,  // 11: api.pola.v1.SRPolicy.segment_list:type_name -> api.pola.v1.Segment
+	14, // 12: api.pola.v1.CreateSRPolicyRequest.sr_policy:type_name -> api.pola.v1.SRPolicy
+	14, // 13: api.pola.v1.DeleteSRPolicyRequest.sr_policy:type_name -> api.pola.v1.SRPolicy
+	21, // 14: api.pola.v1.Srv6Capability.msds:type_name -> api.pola.v1.Msd
+	29, // 15: api.pola.v1.PathSetupTypeCapability.sub_capabilities:type_name -> api.pola.v1.Capability
+	5,  // 16: api.pola.v1.Capability.type:type_name -> api.pola.v1.CapabilityType
+	19, // 17: api.pola.v1.Capability.stateful:type_name -> api.pola.v1.StatefulCapability
+	20, // 18: api.pola.v1.Capability.sr:type_name -> api.pola.v1.SrCapability
+	22, // 19: api.pola.v1.Capability.srv6:type_name -> api.pola.v1.Srv6Capability
+	23, // 20: api.pola.v1.Capability.path_setup_type:type_name -> api.pola.v1.PathSetupTypeCapability
+	24, // 21: api.pola.v1.Capability.assoc_type_list:type_name -> api.pola.v1.AssocTypeListCapability
+	25, // 22: api.pola.v1.Capability.lsp_db_version:type_name -> api.pola.v1.LspDbVersionCapability
+	26, // 23: api.pola.v1.Capability.multipath:type_name -> api.pola.v1.MultipathCapability
+	27, // 24: api.pola.v1.Capability.vendor_information:type_name -> api.pola.v1.VendorInformationCapability
+	28, // 25: api.pola.v1.Capability.unknown:type_name -> api.pola.v1.UnknownCapability
+	32, // 26: api.pola.v1.SessionStats.keepalive:type_name -> api.pola.v1.MessageCounter
+	32, // 27: api.pola.v1.SessionStats.pcerr:type_name -> api.pola.v1.MessageCounter
+	32, // 28: api.pola.v1.SessionStats.pcntf:type_name -> api.pola.v1.MessageCounter
+	32, // 29: api.pola.v1.SessionStats.report:type_name -> api.pola.v1.MessageCounter
+	32, // 30: api.pola.v1.SessionStats.update:type_name -> api.pola.v1.MessageCounter
+	32, // 31: api.pola.v1.SessionStats.initiate:type_name -> api.pola.v1.MessageCounter
+	32, // 32: api.pola.v1.SessionStats.open:type_name -> api.pola.v1.MessageCounter
+	32, // 33: api.pola.v1.SessionStats.close:type_name -> api.pola.v1.MessageCounter
+	32, // 34: api.pola.v1.SessionStats.pcreq:type_name -> api.pola.v1.MessageCounter
+	32, // 35: api.pola.v1.SessionStats.pcrep:type_name -> api.pola.v1.MessageCounter
+	3,  // 36: api.pola.v1.Session.state:type_name -> api.pola.v1.SessionState
+	29, // 37: api.pola.v1.Session.local_capabilities:type_name -> api.pola.v1.Capability
+	4,  // 38: api.pola.v1.Session.pcc_type:type_name -> api.pola.v1.PccType
+	29, // 39: api.pola.v1.Session.peer_capabilities:type_name -> api.pola.v1.Capability
+	30, // 40: api.pola.v1.Session.local_timers:type_name -> api.pola.v1.SessionTimers
+	30, // 41: api.pola.v1.Session.peer_timers:type_name -> api.pola.v1.SessionTimers
+	31, // 42: api.pola.v1.Session.effective_timers:type_name -> api.pola.v1.EffectiveTimers
+	6,  // 43: api.pola.v1.Session.initiator:type_name -> api.pola.v1.SessionInitiator
+	7,  // 44: api.pola.v1.Session.sync_state:type_name -> api.pola.v1.LspDbSyncState
+	33, // 45: api.pola.v1.Session.stats:type_name -> api.pola.v1.SessionStats
+	3,  // 46: api.pola.v1.SRPolicySession.state:type_name -> api.pola.v1.SessionState
+	7,  // 47: api.pola.v1.SRPolicySession.sync_state:type_name -> api.pola.v1.LspDbSyncState
+	14, // 48: api.pola.v1.SRPolicySession.sr_policies:type_name -> api.pola.v1.SRPolicy
+	38, // 49: api.pola.v1.LsSrv6SID.sids:type_name -> api.pola.v1.SID
+	36, // 50: api.pola.v1.LsSrv6SID.endpoint_behavior:type_name -> api.pola.v1.EndpointBehavior
+	37, // 51: api.pola.v1.LsSrv6SID.sid_structure:type_name -> api.pola.v1.SidStructure
+	39, // 52: api.pola.v1.LsSrv6SID.multi_topo_ids:type_name -> api.pola.v1.MultiTopoID
+	8,  // 53: api.pola.v1.Metric.type:type_name -> api.pola.v1.MetricType
+	38, // 54: api.pola.v1.Srv6EndXSID.sids:type_name -> api.pola.v1.SID
+	37, // 55: api.pola.v1.Srv6EndXSID.sid_structure:type_name -> api.pola.v1.SidStructure
+	36, // 56: api.pola.v1.Srv6EndXSID.endpoint_behavior:type_name -> api.pola.v1.EndpointBehavior
+	0,  // 57: api.pola.v1.AdjSid.family:type_name -> api.pola.v1.AddressFamily
+	44, // 58: api.pola.v1.LsLink.local:type_name -> api.pola.v1.LsLinkEndpoint
+	44, // 59: api.pola.v1.LsLink.remote:type_name -> api.pola.v1.LsLinkEndpoint
+	42, // 60: api.pola.v1.LsLink.metrics:type_name -> api.pola.v1.Metric
+	45, // 61: api.pola.v1.LsLink.adj_sids:type_name -> api.pola.v1.AdjSid
+	43, // 62: api.pola.v1.LsLink.srv6_end_x_sids:type_name -> api.pola.v1.Srv6EndXSID
+	46, // 63: api.pola.v1.LsNode.links:type_name -> api.pola.v1.LsLink
+	41, // 64: api.pola.v1.LsNode.prefixes:type_name -> api.pola.v1.LsPrefix
+	40, // 65: api.pola.v1.LsNode.srv6_sids:type_name -> api.pola.v1.LsSrv6SID
+	34, // 66: api.pola.v1.GetSessionListResponse.sessions:type_name -> api.pola.v1.Session
+	35, // 67: api.pola.v1.GetSRPolicyListResponse.sessions:type_name -> api.pola.v1.SRPolicySession
+	47, // 68: api.pola.v1.GetTEDResponse.nodes:type_name -> api.pola.v1.LsNode
+	15, // 69: api.pola.v1.PCEService.CreateSRPolicy:input_type -> api.pola.v1.CreateSRPolicyRequest
+	17, // 70: api.pola.v1.PCEService.DeleteSRPolicy:input_type -> api.pola.v1.DeleteSRPolicyRequest
+	48, // 71: api.pola.v1.PCEService.GetSessionList:input_type -> api.pola.v1.GetSessionListRequest
+	50, // 72: api.pola.v1.PCEService.GetSRPolicyList:input_type -> api.pola.v1.GetSRPolicyListRequest
+	52, // 73: api.pola.v1.PCEService.GetTED:input_type -> api.pola.v1.GetTEDRequest
+	54, // 74: api.pola.v1.PCEService.DeleteSession:input_type -> api.pola.v1.DeleteSessionRequest
+	16, // 75: api.pola.v1.PCEService.CreateSRPolicy:output_type -> api.pola.v1.CreateSRPolicyResponse
+	18, // 76: api.pola.v1.PCEService.DeleteSRPolicy:output_type -> api.pola.v1.DeleteSRPolicyResponse
+	49, // 77: api.pola.v1.PCEService.GetSessionList:output_type -> api.pola.v1.GetSessionListResponse
+	51, // 78: api.pola.v1.PCEService.GetSRPolicyList:output_type -> api.pola.v1.GetSRPolicyListResponse
+	53, // 79: api.pola.v1.PCEService.GetTED:output_type -> api.pola.v1.GetTEDResponse
+	55, // 80: api.pola.v1.PCEService.DeleteSession:output_type -> api.pola.v1.DeleteSessionResponse
+	75, // [75:81] is the sub-list for method output_type
+	69, // [69:75] is the sub-list for method input_type
+	69, // [69:69] is the sub-list for extension type_name
+	69, // [69:69] is the sub-list for extension extendee
+	0,  // [0:69] is the sub-list for field type_name
 }
 
 func init() { file_api_pola_v1_pola_proto_init() }

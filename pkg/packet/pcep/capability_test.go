@@ -159,14 +159,15 @@ func TestCapabilityNegotiationHelpers(t *testing.T) {
 		wantAdvertises bool
 		wantExchanged  bool
 		wantNegotiated bool
+		wantAssocType  bool
 	}{
 		"Nothing":                 {peer: nil},
 		"ColorOnly":               {peer: []pcep.CapabilityInterface{color}, wantColor: true},
 		"ColorFlagClear":          {peer: []pcep.CapabilityInterface{noColor}},
-		"AssocTypeListOnly":       {peer: []pcep.CapabilityInterface{srpaList}, wantAdvertises: true},
+		"AssocTypeListOnly":       {peer: []pcep.CapabilityInterface{srpaList}, wantAdvertises: true, wantAssocType: true},
 		"SRPolicyCapabilityOnly":  {peer: []pcep.CapabilityInterface{srPolicyCap}, wantAdvertises: true, wantExchanged: true},
 		"CiscoLegacyWithCapTLV":   {peer: []pcep.CapabilityInterface{ciscoList, srPolicyCap}, wantAdvertises: true, wantExchanged: true},
-		"FullSRPolicyAssociation": {peer: []pcep.CapabilityInterface{color, srpaList, srPolicyCap}, wantColor: true, wantAdvertises: true, wantExchanged: true, wantNegotiated: true},
+		"FullSRPolicyAssociation": {peer: []pcep.CapabilityInterface{color, srpaList, srPolicyCap}, wantColor: true, wantAdvertises: true, wantExchanged: true, wantNegotiated: true, wantAssocType: true},
 	}
 
 	for name, tt := range cases {
@@ -177,6 +178,7 @@ func TestCapabilityNegotiationHelpers(t *testing.T) {
 			assert.Equal(t, tt.wantAdvertises, pcep.AdvertisesSRPolicyAssociation(tt.peer))
 			assert.Equal(t, tt.wantExchanged, pcep.SRPolicyCapabilityExchanged(local, tt.peer))
 			assert.Equal(t, tt.wantNegotiated, pcep.SRPolicyAssociationNegotiated(local, tt.peer))
+			assert.Equal(t, tt.wantAssocType, pcep.SRPolicyAssociationTypeExchanged(local, tt.peer))
 		})
 	}
 
@@ -185,6 +187,7 @@ func TestCapabilityNegotiationHelpers(t *testing.T) {
 	localWithoutCapTLV := []pcep.CapabilityInterface{color, srpaList}
 	assert.False(t, pcep.SRPolicyCapabilityExchanged(localWithoutCapTLV, full))
 	assert.False(t, pcep.SRPolicyAssociationNegotiated(localWithoutCapTLV, full))
+	assert.True(t, pcep.SRPolicyAssociationTypeExchanged(localWithoutCapTLV, full))
 }
 
 // Pola advertises SRPOLICY-CAPABILITY with SR Policy Association in

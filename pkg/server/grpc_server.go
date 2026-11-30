@@ -178,6 +178,10 @@ func enrichSRv6Segment(srv6Seg table.SegmentSRv6, segment *pb.Segment, usidMode 
 		srv6Seg.USid = true
 	}
 
+	if srv6Seg.SidAbsent && segment.GetSidStructure() != "" {
+		return srv6Seg, errors.New("sidStructure describes a SID and cannot be set when sidAbsent is set")
+	}
+
 	if structure, err := parseSidStructure(segment.GetSidStructure()); err != nil {
 		return srv6Seg, err
 	} else if structure != nil {
@@ -187,7 +191,7 @@ func enrichSRv6Segment(srv6Seg table.SegmentSRv6, segment *pb.Segment, usidMode 
 	if s := segment.GetLocalAddr(); s != "" {
 		la, err := netip.ParseAddr(s)
 		if err != nil {
-			return srv6Seg, fmt.Errorf("invalid localAddr %q for SID %s: %w", s, segment.GetSid(), err)
+			return srv6Seg, fmt.Errorf("invalid localAddr %q for SID %s: %w", s, segmentLabel(segment), err)
 		}
 
 		srv6Seg.LocalAddr = la
@@ -196,7 +200,7 @@ func enrichSRv6Segment(srv6Seg table.SegmentSRv6, segment *pb.Segment, usidMode 
 	if s := segment.GetRemoteAddr(); s != "" {
 		ra, err := netip.ParseAddr(s)
 		if err != nil {
-			return srv6Seg, fmt.Errorf("invalid remoteAddr %q for SID %s: %w", s, segment.GetSid(), err)
+			return srv6Seg, fmt.Errorf("invalid remoteAddr %q for SID %s: %w", s, segmentLabel(segment), err)
 		}
 
 		srv6Seg.RemoteAddr = ra
@@ -204,7 +208,7 @@ func enrichSRv6Segment(srv6Seg table.SegmentSRv6, segment *pb.Segment, usidMode 
 
 	if b := segment.GetBehavior(); b != 0 {
 		if b > math.MaxUint16 {
-			return srv6Seg, fmt.Errorf("invalid behavior %d for SID %s: exceeds a 16-bit endpoint behavior code", b, segment.GetSid())
+			return srv6Seg, fmt.Errorf("invalid behavior %d for SID %s: exceeds a 16-bit endpoint behavior code", b, segmentLabel(segment))
 		}
 
 		srv6Seg.Behavior = uint16(b)
@@ -219,7 +223,7 @@ func enrichSRMPLSSegment(mplsSeg table.SegmentSRMPLS, segment *pb.Segment) (tabl
 	if s := segment.GetLocalAddr(); s != "" {
 		la, err := netip.ParseAddr(s)
 		if err != nil {
-			return mplsSeg, fmt.Errorf("invalid localAddr %q for SID %s: %w", s, segment.GetSid(), err)
+			return mplsSeg, fmt.Errorf("invalid localAddr %q for SID %s: %w", s, segmentLabel(segment), err)
 		}
 
 		mplsSeg.LocalAddr = la
@@ -228,7 +232,7 @@ func enrichSRMPLSSegment(mplsSeg table.SegmentSRMPLS, segment *pb.Segment) (tabl
 	if s := segment.GetRemoteAddr(); s != "" {
 		ra, err := netip.ParseAddr(s)
 		if err != nil {
-			return mplsSeg, fmt.Errorf("invalid remoteAddr %q for SID %s: %w", s, segment.GetSid(), err)
+			return mplsSeg, fmt.Errorf("invalid remoteAddr %q for SID %s: %w", s, segmentLabel(segment), err)
 		}
 
 		mplsSeg.RemoteAddr = ra
@@ -240,10 +244,80 @@ func enrichSRMPLSSegment(mplsSeg table.SegmentSRMPLS, segment *pb.Segment) (tabl
 	return mplsSeg, nil
 }
 
-func newEnrichedSegment(segment *pb.Segment, usidMode bool) (table.Segment, error) {
+// newSegmentFromPB builds the bare segment. For SID-absent segments, the NAI
+// and data_plane identify the segment type; RFC 8664 / RFC 9603 §4.3.1
+// requires S=1 and F=0.
+func newSegmentFromPB(segment *pb.Segment) (table.Segment, error) {
+	dataPlane := segment.GetDataPlane()
+
+	if segment.GetSidAbsent() {
+		if segment.GetSid() != "" {
+			return nil, fmt.Errorf("sid %q must be empty when sidAbsent is set", segment.GetSid())
+		}
+
+		if segment.GetLocalAddr() == "" {
+			return nil, errors.New("sidAbsent requires localAddr to identify the segment")
+		}
+
+		switch dataPlane {
+		case pb.DataPlane_DATA_PLANE_SR_MPLS:
+			return table.NewSIDAbsentSegmentSRMPLS(), nil
+		case pb.DataPlane_DATA_PLANE_SRV6:
+			return table.NewSIDAbsentSegmentSRv6(), nil
+		default:
+			return nil, errors.New("dataPlane is required when sidAbsent is set")
+		}
+	}
+
 	seg, err := table.NewSegment(segment.GetSid())
 	if err != nil {
-		return nil, newStatus(codes.InvalidArgument, ReasonInvalidRequest, "invalid SID %q: %v", segment.GetSid(), err)
+		return nil, fmt.Errorf("invalid SID %q: %w", segment.GetSid(), err)
+	}
+
+	if dataPlane != pb.DataPlane_DATA_PLANE_UNSPECIFIED && dataPlane != dataPlaneToPB(seg) {
+		return nil, fmt.Errorf("dataPlane %s does not match SID %q", dataPlane, segment.GetSid())
+	}
+
+	return seg, nil
+}
+
+// dataPlaneToPB returns the data plane a segment belongs to.
+func dataPlaneToPB(seg table.Segment) pb.DataPlane {
+	switch seg.(type) {
+	case table.SegmentSRv6:
+		return pb.DataPlane_DATA_PLANE_SRV6
+	case table.SegmentSRMPLS:
+		return pb.DataPlane_DATA_PLANE_SR_MPLS
+	default:
+		return pb.DataPlane_DATA_PLANE_UNSPECIFIED
+	}
+}
+
+// validateSRMPLSSegmentFields rejects SRv6-only fields on an SR-MPLS segment.
+func validateSRMPLSSegmentFields(segment *pb.Segment) error {
+	if segment.GetSidStructure() != "" {
+		return fmt.Errorf("sidStructure is valid only for SRv6 segments (SID %s)", segmentLabel(segment))
+	}
+
+	if segment.GetBehavior() != 0 {
+		return fmt.Errorf("behavior is valid only for SRv6 segments (SID %s)", segmentLabel(segment))
+	}
+
+	return nil
+}
+
+func segmentLabel(segment *pb.Segment) string {
+	if segment.GetSidAbsent() {
+		return table.SIDAbsentString
+	}
+
+	return segment.GetSid()
+}
+
+func newEnrichedSegment(segment *pb.Segment, usidMode bool) (table.Segment, error) {
+	seg, err := newSegmentFromPB(segment)
+	if err != nil {
+		return nil, newStatus(codes.InvalidArgument, ReasonInvalidRequest, "%s", err.Error())
 	}
 
 	switch v := seg.(type) {
@@ -259,6 +333,10 @@ func newEnrichedSegment(segment *pb.Segment, usidMode bool) (table.Segment, erro
 
 		return enriched, nil
 	case table.SegmentSRMPLS:
+		if err := validateSRMPLSSegmentFields(segment); err != nil {
+			return nil, newStatus(codes.InvalidArgument, ReasonInvalidRequest, "%s", err.Error())
+		}
+
 		enriched, err := enrichSRMPLSSegment(v, segment)
 		if err != nil {
 			return nil, newStatus(codes.InvalidArgument, ReasonInvalidRequest, "%s", err.Error())

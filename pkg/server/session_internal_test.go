@@ -4682,9 +4682,64 @@ func TestHandleSRPolicyWithPLSPID_SendPCUpdateFailureIsPropagated(t *testing.T) 
 
 	require.Error(t, ss.handleStateReport(sr, pcep.NewPCRptMessage()))
 
-	// The policy was registered before the PCUpd send failed.
+	// The PCUpd failed, so the policy keeps the reported path.
+	policy, found := ss.SearchSRPolicy(1)
+	require.True(t, found)
+	assert.Equal(t, []table.Segment{table.NewSegmentSRMPLS(16002), table.NewSegmentSRMPLS(16003)}, policy.SegmentList)
+}
+
+func TestHandleSRPolicyWithPLSPID_SendPCUpdateFailureWithoutReportedPathRegistersNothing(t *testing.T) {
+	t.Parallel()
+
+	srcAddr := netip.MustParseAddr("10.0.0.1")
+	dstAddr := netip.MustParseAddr("10.0.0.2")
+	srcNode, dstNode := newLinkedSRMPLSNodes(srcAddr, dstAddr, 10)
+	ted := &table.LsTED{Nodes: map[string]*table.LsNode{srcNode.RouterID: srcNode, dstNode.RouterID: dstNode}}
+
+	server, client := newTCPConnPair(t)
+	t.Cleanup(func() {
+		assert.NoError(t, client.Close(), "failed to close client connection")
+	})
+	require.NoError(t, server.Close(), "failed to close server connection")
+
+	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), server, logger.NewNop(), ted, 0)
+	ss.commitPeerOpen(OpenParams{SessionID: 1, Keepalive: 30, DeadTimer: 120}, pcep.RFCCompliant,
+		[]pcep.CapabilityInterface{pcep.NewSRPCECapability(true, false, 0)})
+
+	sr := newTestStateReport(t, 1, 0)
+	sr.LSPObject.SrcAddr = srcAddr
+	matchAssociationSourceToSender(sr)
+	sr.LSPObject.DstAddr = dstAddr
+	sr.EroObject.EroSubobjects = nil
+
+	require.Error(t, ss.handleStateReport(sr, pcep.NewPCRptMessage()))
+
 	_, found := ss.SearchSRPolicy(1)
-	assert.True(t, found)
+	assert.False(t, found)
+}
+
+func TestHandleSRPolicyWithPLSPID_RejectedPCUpdKeepsStoredCandidatePath(t *testing.T) {
+	t.Parallel()
+
+	dyn := &table.DynamicPath{
+		Metric: table.TEMetric,
+		Plane:  table.Plane{Family: table.AFIPv4, DataPlane: table.DPSRMPLS},
+	}
+	ss, sr := newStoredDynamicSession(t, dyn)
+	// The PCC supports only SRv6, so the SR-MPLS path is rejected before PCUpd.
+	ss.commitPeerOpen(OpenParams{SessionID: 1, Keepalive: 30, DeadTimer: 120}, pcep.RFCCompliant,
+		[]pcep.CapabilityInterface{&pcep.PathSetupTypeCapability{
+			PathSetupTypes: pcep.Psts{pcep.PathSetupTypeSRv6TE},
+			SubTLVs:        []pcep.TLVInterface{pcep.NewSRv6PCECapability(false)},
+		}})
+
+	require.ErrorContains(t, ss.handleSRPolicyWithPLSPID(sr), "path setup type")
+
+	policy, found := ss.SearchSRPolicy(1)
+	require.True(t, found)
+	assert.Equal(t, []table.Segment{table.NewSegmentSRMPLS(16002), table.NewSegmentSRMPLS(16003)}, policy.SegmentList)
+	assert.Same(t, dyn, policy.CandidatePath.Dynamic)
+	assert.Equal(t, uint64(0), ss.Stats().UpdSent)
 }
 
 func newStoredDynamicSession(t *testing.T, dyn *table.DynamicPath) (*Session, *pcep.StateReport) {
@@ -5105,6 +5160,18 @@ func TestUpdateOrCreatePolicy_InvalidDstAddr(t *testing.T) {
 
 	err := ss.updateOrCreatePolicy(sr, sr.EroObject.ToSegmentList(), 0, 0, table.PolicyUp)
 	assert.Error(t, err)
+}
+
+func TestPolicyToUpdate_InvalidSrcAddrWithoutStoredPolicy(t *testing.T) {
+	t.Parallel()
+
+	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), nil, 0)
+	sr := newTestStateReport(t, 1, 0)
+	sr.LSPObject.SrcAddr = netip.Addr{}
+	sr.AssociationObjects[0].AssocSrc = netip.Addr{}
+
+	_, err := ss.policyToUpdate(sr)
+	require.ErrorContains(t, err, "invalid source address")
 }
 
 // RFC 8231 §7.3: a stale LSP-ID must not overwrite newer state.

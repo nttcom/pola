@@ -41,7 +41,10 @@ Unsupported features are listed in [Not supported](#not-supported).
 | PCUpd | SRP; LSP with the D flag and SYMBOLIC-PATH-NAME; and ERO. |
 
 Pola uses the SR Policy Association when both peers advertise the SR Policy Association type in ASSOC-TYPE-LIST and both advertise SRPOLICY-CAPABILITY (RFC 9862 Sections 4 and 5.1).
-When it is negotiated, Pola sends the RFC 9862 encoding and, as an implementation choice not required by RFC 9862, the Cisco-specific VENDOR-INFORMATION object.
+For interoperability with Junos 25.2R1.9, Pola also sends it when both peers advertise the association type but the PCC omits SRPOLICY-CAPABILITY, unless the PCC advertises a legacy Cisco or Juniper association type.
+RFC 9862 Section 5.1 does not permit this fallback, and a PCC that enforces it may close the session.
+
+When using the RFC 9862 encoding, Pola also sends the Cisco-specific VENDOR-INFORMATION object.
 Otherwise, it uses the vendor-specific encoding described in [Legacy Cisco and Juniper PCCs](#legacy-cisco-and-juniper-pccs).
 
 Pola does not send BANDWIDTH, METRIC, LSPA, SRPOLICY-POL-NAME, or SRPOLICY-CPATH-NAME.
@@ -56,7 +59,7 @@ If a PCRpt carries an SR Policy Association, its color takes precedence over the
 Impact on PCCs:
 
 - Legacy Cisco and legacy Juniper PCCs receive color through their vendor-specific encodings.
-- A PCC that does not negotiate the SR Policy Association receives no color through a standard PCEP mechanism.
+- A PCC that does not list the SR Policy Association type in ASSOC-TYPE-LIST receives no color through a standard PCEP mechanism.
 
 ## SR Policy Association validation
 
@@ -70,8 +73,8 @@ The session stays up unless the table specifies Close.
 
 | Condition | PCErr |
 | --------- | ----- |
-| An SR Policy Association is received when either peer has not advertised SRPOLICY-CAPABILITY (RFC 9862 Section 5.1). | (10, 44), then Close |
-| A PCC-originated SR Policy LSP has no SR Policy Association on a session where SR Policy Association was negotiated (RFC 9862 Section 4). | (6, 22) |
+| An SR Policy Association is received when either peer has not advertised SRPOLICY-CAPABILITY (RFC 9862 Section 5.1), except for the interoperability fallback described above. | (10, 44), then Close |
+| A PCC-originated SR Policy LSP has no SR Policy Association on a session where Pola uses the RFC 9862 encoding (RFC 9862 Section 4). | (6, 22) |
 | The report carries SR Policy Associations for more than one association group (RFC 9862 Section 4). Repeated objects for the same group are accepted. | (26, 7) |
 | The Association ID is not 1; the Association Source is unspecified or does not match the headend; or the Extended Association ID TLV is missing, has color 0, or has no valid endpoint (RFC 9862 Section 4.4). | (26, 20) |
 | SRPOLICY-CPATH-ID TLV is missing (RFC 9862 Section 4.5). | (6, 21) |
@@ -90,7 +93,7 @@ For LSPs initiated by Pola, the identifier is derived from the headend, color, a
 
 ## Legacy Cisco and Juniper PCCs
 
-When the SR Policy Association is not negotiated, Pola uses the vendor-specific encoding for the PCC's association type.
+When Pola does not use the RFC 9862 encoding, it uses the vendor-specific encoding for the PCC's association type.
 The SR Policy Association validation above does not apply to vendor association types.
 
 | PCC association type | Encoding Pola sends | Color and preference Pola reads |
@@ -99,7 +102,7 @@ The SR Policy Association validation above does not apply to vendor association 
 | Legacy Cisco (Association Type 0x14) | Cisco-specific VENDOR-INFORMATION object. | VENDOR-INFORMATION object. |
 | Neither legacy type | Cisco-specific VENDOR-INFORMATION object. | SR Policy Association, or a vendor ASSOCIATION object, if present; otherwise the COLOR TLV (see [COLOR TLV](#color-tlv)). VENDOR-INFORMATION is not read. |
 
-Once the SR Policy Association is negotiated, it is used for every SR Policy LSP, even if the PCC also advertises a vendor association type (RFC 9862 Section 4).
+When Pola uses the RFC 9862 encoding, it uses it for every SR Policy LSP, even if the PCC also advertises a vendor association type (RFC 9862 Section 4).
 A PCC-originated SR Policy LSP reported only with a vendor association type is then rejected with PCErr (6, 22).
 
 ## Not supported

@@ -1640,6 +1640,11 @@ func (o *SRv6EroSubobject) DecodeFromBytes(subobject []uint8) error {
 	if o.SFlag && o.FFlag {
 		return errors.New("SRv6EroSubobject: both SID and NAI are absent")
 	}
+
+	// RFC 9603 §4.3.1: the T flag MUST be ignored when S is set.
+	if o.SFlag {
+		o.TFlag = false
+	}
 	// Bound reads to the declared length to prevent consuming the next subobject.
 	if int(o.Length) < 8 || len(subobject) < int(o.Length) {
 		return errors.New("SRv6EroSubobject: invalid subobject length")
@@ -1696,7 +1701,7 @@ func (o *SRv6EroSubobject) DecodeFromBytes(subobject []uint8) error {
 
 func (o *SRv6EroSubobject) decodeSID(subobject []uint8, off int) (int, error) {
 	if o.SFlag {
-		o.Segment = table.SegmentSRv6{}
+		o.Segment = table.NewSIDAbsentSegmentSRv6()
 		return off, nil
 	}
 
@@ -1779,7 +1784,10 @@ func (o *SRv6EroSubobject) Serialize() ([]uint8, error) {
 
 	behaviorBytes := Uint16ToByteSlice(o.Segment.BehaviorOrDerived())
 
-	byteSid := o.Segment.Sid.Addr().AsSlice()
+	var byteSid []uint8
+	if !o.SFlag {
+		byteSid = o.Segment.Sid.Addr().AsSlice()
+	}
 
 	var byteNAI []uint8
 
@@ -1800,7 +1808,7 @@ func (o *SRv6EroSubobject) Serialize() ([]uint8, error) {
 	}
 
 	byteSidStructure := []uint8{}
-	if s := o.Segment.Structure; s != nil {
+	if s := o.Segment.Structure; s != nil && o.TFlag {
 		byteSidStructure = append(byteSidStructure, s.LocalBlock, s.LocalNode, s.LocalFunc, s.LocalArg)
 		byteSidStructure = append(byteSidStructure, make([]uint8, 4)...)
 	}
@@ -1886,16 +1894,35 @@ func NewSRv6EroSubobject(seg table.SegmentSRv6) (*SRv6EroSubobject, error) {
 		return nil, fmt.Errorf("SegmentSRv6: invalid SID structure: %w", err)
 	}
 
-	subo.TFlag = subo.Segment.Structure != nil
-
 	sidAddr := seg.Sid.Addr()
-	if !sidAddr.IsValid() || !sidAddr.Is6() || sidAddr.Is4In6() {
-		return nil, errors.New("SegmentSRv6: Sid must be an IPv6 address")
+
+	if seg.SidAbsent {
+		// RFC 9603 §4.3.1: S=1 means the SID and its structure are not sent,
+		// and the NAI MUST be present.
+		if seg.Sid.IsValid() {
+			return nil, errors.New("SegmentSRv6: Sid must be empty when SidAbsent is set")
+		}
+
+		if seg.Structure != nil {
+			return nil, errors.New("SegmentSRv6: SID Structure requires a SID")
+		}
+
+		subo.SFlag = true
+	} else {
+		if !sidAddr.IsValid() || !sidAddr.Is6() || sidAddr.Is4In6() {
+			return nil, errors.New("SegmentSRv6: Sid must be an IPv6 address")
+		}
+
+		subo.TFlag = seg.Structure != nil
 	}
 
 	naiType, fFlag, err := naiTypeSRv6For(seg)
 	if err != nil {
 		return nil, err
+	}
+
+	if seg.SidAbsent && fFlag {
+		return nil, errors.New("SegmentSRv6: both SID and NAI are absent")
 	}
 
 	subo.NAIType, subo.FFlag = naiType, fFlag

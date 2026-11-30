@@ -774,8 +774,21 @@ func metricTypeFromPB(metricType pb.MetricType) table.MetricType {
 }
 
 func segmentFromPB(s *pb.Segment) (table.Segment, error) {
-	seg, err := table.NewSegment(s.GetSid())
-	if err != nil {
+	var (
+		seg table.Segment
+		err error
+	)
+
+	if s.GetSidAbsent() {
+		switch s.GetDataPlane() {
+		case pb.DataPlane_DATA_PLANE_SR_MPLS:
+			seg = table.NewSIDAbsentSegmentSRMPLS()
+		case pb.DataPlane_DATA_PLANE_SRV6:
+			seg = table.NewSIDAbsentSegmentSRv6()
+		default:
+			return nil, fmt.Errorf("segment without a SID has unsupported data plane %s", s.GetDataPlane())
+		}
+	} else if seg, err = table.NewSegment(s.GetSid()); err != nil {
 		return nil, fmt.Errorf("parse segment SID %q: %w", s.GetSid(), err)
 	}
 
@@ -818,7 +831,6 @@ func segmentFromPB(s *pb.Segment) (table.Segment, error) {
 			return nil, err
 		}
 
-		v.SidAbsent = s.GetSidAbsent()
 		v.LocalIfaceID, v.RemoteIfaceID = s.LocalIfaceId, s.RemoteIfaceId
 
 		return v, nil

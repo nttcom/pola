@@ -108,9 +108,13 @@ func TestSendPCInitiate_WireEncodingFollowsNegotiatedCapabilities(t *testing.T) 
 			wantAssocType: pcep.AssocTypeSRPolicyAssociation,
 			wantVendor:    true,
 		},
+		// Pre-RFC 9862 PCCs (e.g. Junos 25.2R1.9) list the SR Policy
+		// Association type but omit SRPOLICY-CAPABILITY; Pola still sends the
+		// association so that they receive the color.
 		"AssocTypeListWithoutSRPolicyCapability": {
-			peerCaps:   []pcep.CapabilityInterface{peerColorCap, srMPLSPeerPST(), peerSRPAList},
-			wantVendor: true,
+			peerCaps:      []pcep.CapabilityInterface{peerColorCap, srMPLSPeerPST(), peerSRPAList},
+			wantAssocType: pcep.AssocTypeSRPolicyAssociation,
+			wantVendor:    true,
 		},
 		"SRPolicyCapabilityWithoutAssocTypeList": {
 			peerCaps:   []pcep.CapabilityInterface{peerColorCap, srMPLSPeerPST(), &pcep.SRPolicyCapability{}},
@@ -269,7 +273,9 @@ func srpaStateReport(t *testing.T, plspID uint32) *pcep.StateReport {
 }
 
 // RFC 9862 §5.1 requires PCErr (10, 44) and session closure when
-// SRPOLICY-CAPABILITY was not exchanged in both Opens.
+// SRPOLICY-CAPABILITY was not exchanged in both Opens. Sessions where both
+// Opens list the SR Policy Association type are tolerated (see
+// TestReceivePCEPMessage_AcceptedAssociations).
 func TestReceivePCEPMessage_SRPAWithoutExchangedSRPolicyCapabilityClosesSession(t *testing.T) {
 	t.Parallel()
 
@@ -277,19 +283,23 @@ func TestReceivePCEPMessage_SRPAWithoutExchangedSRPolicyCapabilityClosesSession(
 		localCaps []pcep.CapabilityInterface
 		peerCaps  []pcep.CapabilityInterface
 	}{
-		"PeerOmittedTLV": {
+		"PeerOmittedTLVAndAssocType": {
 			localCaps: pcep.DefaultCapabilities(),
-			peerCaps:  []pcep.CapabilityInterface{peerColorCap, srMPLSPeerPST(), peerSRPAList},
+			peerCaps:  []pcep.CapabilityInterface{peerColorCap, srMPLSPeerPST()},
 		},
 		"PeerSentNoCapabilities": {
 			localCaps: pcep.DefaultCapabilities(),
 			peerCaps:  nil,
 		},
 		// Verify that the check includes Pola's advertised capabilities.
-		"LocalOmittedTLV": {
+		"LocalOmittedTLVAndAssocType": {
 			localCaps: slices.DeleteFunc(pcep.DefaultCapabilities(), func(c pcep.CapabilityInterface) bool {
-				_, ok := c.(*pcep.SRPolicyCapability)
-				return ok
+				switch c.(type) {
+				case *pcep.SRPolicyCapability, *pcep.AssocTypeList:
+					return true
+				default:
+					return false
+				}
 			}),
 			peerCaps: []pcep.CapabilityInterface{peerColorCap, srMPLSPeerPST(), peerSRPAList, &pcep.SRPolicyCapability{}},
 		},
@@ -349,9 +359,24 @@ func TestReceivePCEPMessage_AcceptedAssociations(t *testing.T) {
 	}
 
 	cases := map[string]struct {
-		peerCaps []pcep.CapabilityInterface
-		report   func(t *testing.T) *pcep.StateReport
+		localCaps []pcep.CapabilityInterface // nil means DefaultCapabilities
+		peerCaps  []pcep.CapabilityInterface
+		report    func(t *testing.T) *pcep.StateReport
 	}{
+		// Pre-RFC 9862 PCCs echo the SR Policy Association Pola sent them
+		// without having advertised SRPOLICY-CAPABILITY.
+		"SRPAWithAssocTypeListOnlyFromPeer": {
+			peerCaps: []pcep.CapabilityInterface{peerColorCap, srMPLSPeerPST(), peerSRPAList},
+			report:   func(t *testing.T) *pcep.StateReport { t.Helper(); return srpaStateReport(t, 9) },
+		},
+		"SRPAWithAssocTypeListOnlyFromPola": {
+			localCaps: slices.DeleteFunc(pcep.DefaultCapabilities(), func(c pcep.CapabilityInterface) bool {
+				_, ok := c.(*pcep.SRPolicyCapability)
+				return ok
+			}),
+			peerCaps: []pcep.CapabilityInterface{peerColorCap, srMPLSPeerPST(), peerSRPAList, &pcep.SRPolicyCapability{}},
+			report:   func(t *testing.T) *pcep.StateReport { t.Helper(); return srpaStateReport(t, 9) },
+		},
 		"SRPAWithExchangedCapability": {
 			peerCaps: []pcep.CapabilityInterface{peerColorCap, srMPLSPeerPST(), peerSRPAList, &pcep.SRPolicyCapability{}},
 			report:   func(t *testing.T) *pcep.StateReport { t.Helper(); return srpaStateReport(t, 9) },
@@ -373,6 +398,10 @@ func TestReceivePCEPMessage_AcceptedAssociations(t *testing.T) {
 			})
 
 			ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), server, logger.NewNop(), nil, 0)
+			if tt.localCaps != nil {
+				ss.advertisedCapabilities = tt.localCaps
+			}
+
 			ss.commitPeerOpen(OpenParams{SessionID: 1, Keepalive: 30, DeadTimer: 120}, pcep.DeterminePccType(tt.peerCaps), tt.peerCaps)
 
 			writeStateReportWithAssociation(t, client, tt.report(t))

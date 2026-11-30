@@ -19,16 +19,23 @@ service PCEService {
 }
 
 message Segment {
+  // MPLS label or SRv6 SID. Must be empty when sid_absent is set.
   string sid = 1;
+  // SRv6 only; rejected for SR-MPLS segments.
   string sid_structure = 2;
   string local_addr = 3;
   string remote_addr = 4;
+  // Sends the segment without a SID (S flag, RFC 8664 §4.3.1 / RFC 9603 §4.3.1).
+  // Requires local_addr and data_plane to identify the NAI and segment type.
   bool sid_absent = 5;
-  // SRv6 endpoint behavior advertised by the TED (RFC 9603 §4.3.1).
+  // SRv6 endpoint behavior (RFC 9603 §4.3.1); 0 derives it. Rejected for SR-MPLS segments.
   uint32 behavior = 6;
   // Interface ID for link-local NAI scoping (RFC 8664/9603 §4.3.1).
   optional uint32 local_iface_id = 7;
   optional uint32 remote_iface_id = 8;
+  // Required with sid_absent. Otherwise optional, and must match the SID's
+  // family when set. Always populated in responses.
+  DataPlane data_plane = 9;
 }
 
 enum AddressFamily {

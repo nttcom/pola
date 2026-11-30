@@ -1405,11 +1405,22 @@ func (ss *Session) handleStateReport(sr *pcep.StateReport, message *pcep.PCRptMe
 // rejectSRPolicyAssociationWithoutCapability terminates the session when an
 // SR Policy Association is received without an exchanged SRPOLICY-CAPABILITY
 // TLV (RFC 9862 §5.1). Vendor-specific association types are not checked.
+// Pre-RFC 9862 PCCs that list SR Policy Association in ASSOC-TYPE-LIST are
+// tolerated (see pcep.SRPolicyAssociationTypeExchanged).
 func (ss *Session) rejectSRPolicyAssociationWithoutCapability(sr *pcep.StateReport) error {
 	hasSRPA := slices.ContainsFunc(sr.AssociationObjects, func(assoc *pcep.AssociationObject) bool {
 		return assoc != nil && assoc.AssocType == pcep.AssocTypeSRPolicyAssociation
 	})
-	if !hasSRPA || pcep.SRPolicyCapabilityExchanged(ss.AdvertisedCapabilities(), ss.ReceivedCapabilities()) {
+
+	localCaps, peerCaps := ss.AdvertisedCapabilities(), ss.ReceivedCapabilities()
+	if !hasSRPA || pcep.SRPolicyCapabilityExchanged(localCaps, peerCaps) {
+		return nil
+	}
+
+	if pcep.SRPolicyAssociationTypeExchanged(localCaps, peerCaps) {
+		ss.logger.Debug("Accepting SR Policy Association from a PCC that lists it in ASSOC-TYPE-LIST but omits SRPOLICY-CAPABILITY",
+			logger.Uint32("plspID", sr.LSPObject.PlspID))
+
 		return nil
 	}
 
@@ -1833,25 +1844,62 @@ func (ss *Session) handleSRPolicyWithPLSPID(sr *pcep.StateReport) error {
 		return err
 	}
 
+	reportedEro := sr.EroObject
 	sr.EroObject = eroObject
 
-	if err := ss.RegisterSRPolicy(sr); err != nil {
-		ss.logger.Error("Failed to register SR Policy", logger.Error(err), logger.Uint32("plspID", sr.LSPObject.PlspID))
+	policy, err := ss.policyToUpdate(sr)
+	if err != nil {
+		ss.logger.Error("Failed to build SR Policy for PC update", logger.Error(err), logger.Uint32("plspID", sr.LSPObject.PlspID))
 		return err
 	}
 
-	policy, found := ss.SearchSRPolicy(sr.LSPObject.PlspID)
-	if !found {
-		ss.logger.Warn("SR Policy not found after registration", logger.Uint32("plspID", sr.LSPObject.PlspID))
-		return fmt.Errorf("SR Policy %d not found after registration", sr.LSPObject.PlspID)
-	}
-
-	if err := ss.SendPCUpdate(*policy); err != nil {
+	// Do not store the computed path until PCUpd succeeds.
+	if err := ss.SendPCUpdate(policy); err != nil {
 		ss.logger.Error("Failed to send PC update", logger.Uint32("plspID", sr.LSPObject.PlspID), logger.Error(err))
+
+		sr.EroObject = reportedEro
+		if regErr := ss.RegisterSRPolicy(sr); regErr != nil {
+			ss.logger.Debug("Reported SR Policy not registered", logger.Uint32("plspID", sr.LSPObject.PlspID), logger.Error(regErr))
+		}
+
 		return err
 	}
 
-	return nil
+	return ss.RegisterSRPolicy(sr)
+}
+
+func (ss *Session) policyToUpdate(sr *pcep.StateReport) (table.SRPolicy, error) {
+	segmentList, err := validateSegmentList(sr)
+	if err != nil {
+		return table.SRPolicy{}, err
+	}
+
+	_, preference := ss.resolveColorPreference(sr)
+
+	ss.srPoliciesMu.RLock()
+	stored, found := ss.searchSRPolicyLocked(sr.LSPObject.PlspID)
+
+	var policy table.SRPolicy
+	if found {
+		policy = *stored
+	}
+
+	ss.srPoliciesMu.RUnlock()
+
+	if !found {
+		src, dst, err := reportEndpoints(sr)
+		if err != nil {
+			return table.SRPolicy{}, err
+		}
+
+		policy = table.SRPolicy{PlspID: sr.LSPObject.PlspID, Headend: src, Endpoint: dst}
+	}
+
+	policy.Name = sr.LSPObject.Name
+	policy.SegmentList = segmentList
+	policy.CandidatePath.Preference = preference
+
+	return policy, nil
 }
 
 // Register (or delete) an SR Policy exactly as reported by the PCC.
@@ -2306,7 +2354,7 @@ func (ss *Session) SendPCInitiate(srPolicy table.SRPolicy, lspDelete bool) error
 			pcep.VendorSpecific(ss.srPolicyEncoding()), pcep.OriginatorASN(ss.asn), pcep.OriginatorAddr(ss.localAddr()),
 			pcep.LocalCapabilities(localCaps),
 			pcep.PeerColorCapability(pcep.HasColorCapability(peerCaps)),
-			pcep.SRPolicyAssociation(pcep.SRPolicyAssociationNegotiated(localCaps, peerCaps)))
+			pcep.SRPolicyAssociation(pcep.SRPolicyAssociationTypeExchanged(localCaps, peerCaps)))
 	}
 
 	if err != nil {
@@ -2458,24 +2506,9 @@ func (ss *Session) updateOrCreatePolicy(sr *pcep.StateReport, segmentList []tabl
 		return nil
 	}
 
-	assoc := srPolicyAssociation(sr)
-
-	src := sr.LSPObject.SrcAddr
-	if !src.IsValid() && assoc != nil {
-		src = assoc.AssocSrc
-	}
-
-	if !src.IsValid() {
-		return fmt.Errorf("invalid source address for PlspID %d", sr.LSPObject.PlspID)
-	}
-
-	dst := sr.LSPObject.DstAddr
-	if !dst.IsValid() && assoc != nil {
-		dst = assoc.Endpoint()
-	}
-
-	if !dst.IsValid() {
-		return fmt.Errorf("invalid destination address for PlspID %d", sr.LSPObject.PlspID)
+	src, dst, err := reportEndpoints(sr)
+	if err != nil {
+		return err
 	}
 
 	p := table.NewSRPolicy(sr.LSPObject.PlspID, sr.LSPObject.Name, segmentList, src, dst, color, preference, lspID, state)
@@ -2486,6 +2519,32 @@ func (ss *Session) updateOrCreatePolicy(sr *pcep.StateReport, segmentList []tabl
 	ss.srPolicies = append(ss.srPolicies, p)
 
 	return nil
+}
+
+// reportEndpoints returns the LSP endpoints, falling back to the association
+// when they are absent from the LSP object.
+func reportEndpoints(sr *pcep.StateReport) (src, dst netip.Addr, err error) {
+	assoc := srPolicyAssociation(sr)
+
+	src = sr.LSPObject.SrcAddr
+	if !src.IsValid() && assoc != nil {
+		src = assoc.AssocSrc
+	}
+
+	if !src.IsValid() {
+		return netip.Addr{}, netip.Addr{}, fmt.Errorf("invalid source address for PlspID %d", sr.LSPObject.PlspID)
+	}
+
+	dst = sr.LSPObject.DstAddr
+	if !dst.IsValid() && assoc != nil {
+		dst = assoc.Endpoint()
+	}
+
+	if !dst.IsValid() {
+		return netip.Addr{}, netip.Addr{}, fmt.Errorf("invalid destination address for PlspID %d", sr.LSPObject.PlspID)
+	}
+
+	return src, dst, nil
 }
 
 // DeleteSRPolicy deletes an SR Policy from the session.

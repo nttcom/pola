@@ -1132,3 +1132,200 @@ func TestValidateExplicitPath_InputErrors(t *testing.T) {
 		assert.Contains(t, err.Error(), "hop 1: nil segment")
 	})
 }
+
+func sidAbsentNode(local string) table.SegmentSRMPLS {
+	seg := table.NewSIDAbsentSegmentSRMPLS()
+	seg.LocalAddr = netip.MustParseAddr(local)
+
+	return seg
+}
+
+func sidAbsentAdj(local, remote string) table.SegmentSRMPLS {
+	seg := sidAbsentNode(local)
+	seg.RemoteAddr = netip.MustParseAddr(remote)
+
+	return seg
+}
+
+func TestValidateExplicitPath_SIDAbsent(t *testing.T) {
+	t.Parallel()
+
+	// Topology: A --10.1.0.1/10.1.0.2--> B --10.2.0.1/10.2.0.2 (iface 7/8)--> C
+	// 10.0.0.99/32 is an anycast address advertised by both B and C.
+	// No node has an SRGB, so no SID would pass a SID lookup.
+	nodeA := &table.LsNode{RouterID: testRouterIDA, Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.10/32")}}}
+	nodeB := &table.LsNode{RouterID: testRouterIDB, Prefixes: []*table.LsPrefix{
+		{Prefix: netip.MustParsePrefix("10.0.0.11/32")},
+		{Prefix: netip.MustParsePrefix("10.0.0.99/32")},
+	}}
+	nodeC := &table.LsNode{RouterID: testRouterIDC, Prefixes: []*table.LsPrefix{
+		{Prefix: netip.MustParsePrefix("10.0.0.12/32")},
+		{Prefix: netip.MustParsePrefix("10.0.0.99/32")},
+		{Prefix: netip.MustParsePrefix("10.9.0.0/24")},
+	}}
+	ifaceB, ifaceC := uint32(7), uint32(8)
+	nodeA.Links = []*table.LsLink{{
+		Local:  table.LinkEndpoint{Node: nodeA, IPv4: netip.MustParseAddr("10.1.0.1")},
+		Remote: table.LinkEndpoint{Node: nodeB, IPv4: netip.MustParseAddr("10.1.0.2")},
+	}}
+	nodeB.Links = []*table.LsLink{{
+		Local:  table.LinkEndpoint{Node: nodeB, IPv4: netip.MustParseAddr("10.2.0.1"), InterfaceID: &ifaceB},
+		Remote: table.LinkEndpoint{Node: nodeC, IPv4: netip.MustParseAddr("10.2.0.2"), InterfaceID: &ifaceC},
+	}}
+	ted := newTestTED(nodeA, nodeB, nodeC)
+
+	linkLocalBC := sidAbsentAdj("fe80::1", "fe80::2")
+	linkLocalBC.LocalIfaceID, linkLocalBC.RemoteIfaceID = &ifaceB, &ifaceC
+
+	tests := []struct {
+		name    string
+		segs    []table.Segment
+		wantErr string
+	}{
+		{name: "node NAI", segs: []table.Segment{sidAbsentNode("10.0.0.12")}},
+		{name: "node NAI then adjacency NAI on that node", segs: []table.Segment{sidAbsentNode("10.0.0.11"), sidAbsentAdj("10.2.0.1", "10.2.0.2")}},
+		{name: "adjacency NAI from the headend", segs: []table.Segment{sidAbsentAdj("10.1.0.1", "10.1.0.2"), sidAbsentAdj("10.2.0.1", "10.2.0.2")}},
+		{name: "link-local adjacency NAI matched by interface IDs", segs: []table.Segment{sidAbsentNode("10.0.0.11"), linkLocalBC}},
+		{name: "anycast node NAI makes the owner unknown", segs: []table.Segment{sidAbsentNode("10.0.0.99"), sidAbsentAdj("10.2.0.1", "10.2.0.2")}},
+		{name: "mixed with a SID", segs: []table.Segment{sidAbsentNode("10.0.0.11"), table.NewSegmentSRMPLS(16003)}, wantErr: "hop 2 (16003)"},
+		{name: "node NAI not in TED", segs: []table.Segment{sidAbsentNode("10.0.0.50")}, wantErr: "hop 1 (absent): node NAI 10.0.0.50 not found in TED"},
+		{name: "non-host prefix is not a node NAI", segs: []table.Segment{sidAbsentNode("10.9.0.0")}, wantErr: "not found in TED"},
+		{name: "adjacency NAI not in TED", segs: []table.Segment{sidAbsentAdj("10.3.0.1", "10.3.0.2")}, wantErr: "adjacency NAI 10.3.0.1->10.3.0.2 not found in TED"},
+		{name: "adjacency NAI on another node", segs: []table.Segment{sidAbsentAdj("10.2.0.1", "10.2.0.2")}, wantErr: testRouterIDA + " does not have adjacency NAI 10.2.0.1->10.2.0.2"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := table.ValidateExplicitPath(ted, testRouterIDA, tt.segs)
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
+
+	t.Run("MissingSegments checks the NAI", func(t *testing.T) {
+		t.Parallel()
+
+		segs := []table.Segment{sidAbsentNode("10.0.0.12"), sidAbsentNode("10.0.0.50"), sidAbsentAdj("10.1.0.1", "10.1.0.2")}
+		assert.Equal(t, []table.MissingSegment{{Hop: 2, SID: table.SIDAbsentString}}, table.MissingSegments(ted, segs))
+	})
+
+	t.Run("SID-absent segments are not range-checked", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Empty(t, table.OutOfRangeSRMPLSLabels([]table.Segment{sidAbsentNode("10.0.0.12")}))
+	})
+}
+
+func TestValidateExplicitPath_SIDAbsentEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	ifaceB, ifaceC := uint32(7), uint32(8)
+	nodeA := &table.LsNode{RouterID: testRouterIDA, Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.10/32")}}}
+	nodeB := &table.LsNode{RouterID: testRouterIDB, Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.99/32")}}}
+	nodeC := &table.LsNode{RouterID: testRouterIDC, Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.99/32")}}}
+	// The same adjacency NAI is advertised by two nodes.
+	nodeB.Links = []*table.LsLink{{
+		Local:  table.LinkEndpoint{Node: nodeB, IPv4: netip.MustParseAddr("10.5.0.1")},
+		Remote: table.LinkEndpoint{Node: nodeC, IPv4: netip.MustParseAddr("10.5.0.2")},
+	}}
+	nodeC.Links = []*table.LsLink{{
+		Local:  table.LinkEndpoint{Node: nodeC, IPv4: netip.MustParseAddr("10.5.0.1")},
+		Remote: table.LinkEndpoint{Node: nodeB, IPv4: netip.MustParseAddr("10.5.0.2")},
+	}}
+	ted := newTestTED(nodeA, nodeB, nodeC)
+
+	t.Run("segment without NAI", func(t *testing.T) {
+		t.Parallel()
+
+		err := table.ValidateExplicitPath(ted, testRouterIDA, []table.Segment{table.NewSIDAbsentSegmentSRMPLS()})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "SID-absent segment has no NAI")
+	})
+
+	t.Run("adjacency NAI advertised by several nodes with unknown owner", func(t *testing.T) {
+		t.Parallel()
+
+		segs := []table.Segment{sidAbsentNode("10.0.0.99"), sidAbsentAdj("10.5.0.1", "10.5.0.2")}
+		require.NoError(t, table.ValidateExplicitPath(ted, testRouterIDA, segs))
+	})
+
+	t.Run("interface-ID adjacency NAI not in TED names the interface IDs", func(t *testing.T) {
+		t.Parallel()
+
+		seg := sidAbsentAdj("fe80::1", "fe80::2")
+		seg.LocalIfaceID, seg.RemoteIfaceID = &ifaceB, &ifaceC
+
+		err := table.ValidateExplicitPath(ted, testRouterIDA, []table.Segment{seg})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "fe80::1(7)->fe80::2(8)")
+	})
+}
+
+func TestValidateExplicitPath_SIDAbsentSRv6(t *testing.T) {
+	t.Parallel()
+
+	// Topology: A --2001:db8:1::1/2001:db8:1::2--> B. The SRv6 SIDs themselves
+	// are not advertised, so only the NAI can resolve the segments.
+	nodeA := &table.LsNode{RouterID: testRouterIDA, Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix("2001:db8::a/128")}}}
+	nodeB := &table.LsNode{RouterID: testRouterIDB, Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix("2001:db8::b/128")}}}
+	nodeA.Links = []*table.LsLink{{
+		Local:  table.LinkEndpoint{Node: nodeA, IPv6: netip.MustParseAddr("2001:db8:1::1")},
+		Remote: table.LinkEndpoint{Node: nodeB, IPv6: netip.MustParseAddr("2001:db8:1::2")},
+	}}
+	ted := newTestTED(nodeA, nodeB)
+
+	node := func(local string) table.Segment {
+		seg := table.NewSIDAbsentSegmentSRv6()
+		seg.LocalAddr = netip.MustParseAddr(local)
+
+		return seg
+	}
+	adj := func(local, remote string) table.Segment {
+		seg := table.NewSIDAbsentSegmentSRv6()
+		seg.LocalAddr, seg.RemoteAddr = netip.MustParseAddr(local), netip.MustParseAddr(remote)
+
+		return seg
+	}
+
+	tests := []struct {
+		name    string
+		segs    []table.Segment
+		wantErr string
+	}{
+		{name: "node NAI", segs: []table.Segment{node("2001:db8::b")}},
+		{name: "adjacency NAI from the headend", segs: []table.Segment{adj("2001:db8:1::1", "2001:db8:1::2")}},
+		{name: "node NAI not in TED", segs: []table.Segment{node("2001:db8::c")}, wantErr: "hop 1 (absent): node NAI 2001:db8::c not found in TED"},
+		{name: "adjacency NAI on another node", segs: []table.Segment{node("2001:db8::b"), adj("2001:db8:1::1", "2001:db8:1::2")}, wantErr: "does not have adjacency NAI"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := table.ValidateExplicitPath(ted, testRouterIDA, tt.segs)
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
+
+	t.Run("equality distinguishes absent from a SID", func(t *testing.T) {
+		t.Parallel()
+
+		absent := node("2001:db8::b")
+		withSID := table.SegmentSRv6{Sid: table.SRv6SID(netip.MustParseAddr("fc00::1")), LocalAddr: netip.MustParseAddr("2001:db8::b")}
+		assert.False(t, table.SegmentsEqual(absent, withSID))
+		assert.True(t, table.SegmentsEqual(absent, node("2001:db8::b")))
+	})
+}

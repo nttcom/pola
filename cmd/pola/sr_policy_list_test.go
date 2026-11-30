@@ -98,6 +98,11 @@ func TestSegmentDisplayString(t *testing.T) {
 			seg:  table.SegmentSRMPLS{Sid: 16003, LocalAddr: local, RemoteAddr: remote},
 			want: "16003 (local=192.0.2.1, remote=192.0.2.2)",
 		},
+		{
+			name: "SID absent",
+			seg:  table.SegmentSRMPLS{SidAbsent: true, LocalAddr: local, RemoteAddr: remote},
+			want: "absent (local=192.0.2.1, remote=192.0.2.2)",
+		},
 	}
 
 	for _, tt := range tests {
@@ -139,6 +144,11 @@ func TestSegmentDisplayString_SRv6(t *testing.T) {
 			name: "localAddr and remoteAddr",
 			seg:  table.SegmentSRv6{Sid: sid, LocalAddr: local, RemoteAddr: remote},
 			want: "2001:db8:1005:: (local=2001:db8::5, remote=2001:db8::6)",
+		},
+		{
+			name: "SID absent",
+			seg:  table.SegmentSRv6{SidAbsent: true, LocalAddr: local, RemoteAddr: remote},
+			want: "absent (local=2001:db8::5, remote=2001:db8::6)",
 		},
 	}
 
