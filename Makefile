@@ -182,7 +182,7 @@ image: ## Build production Docker image
 		--load \
 		.
 
-image-debug: ## Build debug Docker image (adds a shell and network tools)
+image-debug: ## Build debug Docker image (includes network tools, Vim, and Bash completion)
 	docker buildx build \
 		-t $(IMAGE):$(TAG)-debug \
 		-f build/package/Dockerfile.debug \
@@ -234,7 +234,7 @@ test-scenario: test-deps ## Run containerlab scenario tests
 test-scenario-parallel: PYTEST_ARGS = -s -n 4 --dist loadgroup
 test-scenario-parallel: test-scenario ## Run containerlab scenario tests, one lab per worker
 
-ci: check-proto check-licenses lint build test test-examples test-coverage-diff ## Run the same checks as CI
+ci: check-proto check-licenses lint build test test-examples test-coverage-diff ## Run local CI checks (CI skips check-proto)
 
 release: ## Cut a release: make release VERSION=X.Y.Z
 	@if [ -z "$(VERSION)" ]; then echo "Usage: make release VERSION=X.Y.Z"; exit 1; fi

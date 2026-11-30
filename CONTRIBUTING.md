@@ -70,7 +70,7 @@ make check-proto
 # Regenerate the third-party license file (run after adding/updating dependencies)
 make licenses
 
-# Run the same checks as CI
+# Run the local checks (CI also runs these, except check-proto)
 make ci
 ```
 
@@ -137,7 +137,7 @@ make docs-build   # production build with the /pola/ base path, plus link check
 
 ### Building Docker Images
 
-Run from the repository root. `make image` builds `pola:latest` from `build/package/Dockerfile`; `make image-debug` builds `pola:latest-debug` from `build/package/Dockerfile.debug`, which adds a shell and network tools.
+Run from the repository root. `make image` builds `pola:latest` using `build/package/Dockerfile`. `make image-debug` builds `pola:latest-debug` using `build/package/Dockerfile.debug`, which includes network tools, Vim, and Bash completion.
 
 ```bash
 make image IMAGE=<image-name> TAG=<tag>
