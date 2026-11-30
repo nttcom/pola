@@ -334,8 +334,13 @@ func TestTEDInitialSync_ConcurrentReportAndSync(t *testing.T) {
 
 		require.NoError(t, readPCEPWithTimeout(t, client), "the report must be computed whichever side won the race")
 		require.Eventually(t, func() bool {
-			p, ok := ss.SearchSRPolicy(1)
-			return ok && len(p.SegmentList) == len(computedSegments)
+			for _, p := range ss.SRPolicies() {
+				if p.PlspID == 1 {
+					return len(p.SegmentList) == len(computedSegments)
+				}
+			}
+
+			return false
 		}, 2*time.Second, time.Millisecond)
 	}
 }

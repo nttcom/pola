@@ -4572,18 +4572,23 @@ func TestHandleSRPolicyWithPLSPID_CreateEroFromSegmentListErrorIsPropagated(t *t
 	srcAddr := netip.MustParseAddr("2001:db8:e::1")
 	dstAddr := netip.MustParseAddr("2001:db8:e::2")
 	srcNode, dstNode := newLinkedSRv6Nodes(srcAddr, dstAddr, 10)
+	// A SID structure wider than 128 bits makes the SID too large for an ERO subobject.
+	dstNode.SRv6SIDs[0].SIDStructure = &table.SIDStructure{LocalBlock: 100, LocalNode: 100}
 	ted := &table.LsTED{Nodes: map[string]*table.LsNode{srcNode.RouterID: srcNode, dstNode.RouterID: dstNode}}
 
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), ted, 0)
 	ss.commitPeerOpen(OpenParams{SessionID: 1, Keepalive: 30, DeadTimer: 120}, pcep.RFCCompliant,
-		[]pcep.CapabilityInterface{pcep.NewSRv6PCECapability(false)})
+		[]pcep.CapabilityInterface{&pcep.PathSetupTypeCapability{
+			PathSetupTypes: pcep.Psts{pcep.PathSetupTypeSRv6TE},
+			SubTLVs:        []pcep.TLVInterface{pcep.NewSRv6PCECapability(false)},
+		}})
 
 	sr := newTestStateReport(t, 1, 0)
 	sr.LSPObject.SrcAddr = srcAddr
 	matchAssociationSourceToSender(sr)
 	sr.LSPObject.DstAddr = dstAddr
 
-	require.Error(t, ss.handleStateReport(sr, pcep.NewPCRptMessage()))
+	require.ErrorContains(t, ss.handleStateReport(sr, pcep.NewPCRptMessage()), "ERO subobject")
 
 	_, found := ss.SearchSRPolicy(1)
 	assert.False(t, found, "SR Policy must not be registered when ERO construction fails")
@@ -4638,13 +4643,15 @@ func TestHandleSRPolicyWithPLSPID_EmptyComputedPathIsRejected(t *testing.T) {
 	ted := &table.LsTED{Nodes: map[string]*table.LsNode{node.RouterID: node}}
 
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), ted, 0)
+	ss.commitPeerOpen(OpenParams{SessionID: 1, Keepalive: 30, DeadTimer: 120}, pcep.RFCCompliant,
+		[]pcep.CapabilityInterface{pcep.NewSRPCECapability(true, false, 0)})
 
 	sr := newTestStateReport(t, 1, 0)
 	sr.LSPObject.SrcAddr = selfAddr
 	matchAssociationSourceToSender(sr)
 	sr.LSPObject.DstAddr = selfAddr
 
-	require.Error(t, ss.handleStateReport(sr, pcep.NewPCRptMessage()))
+	require.ErrorContains(t, ss.handleStateReport(sr, pcep.NewPCRptMessage()), "SegmentList is empty")
 
 	_, found := ss.SearchSRPolicy(1)
 	assert.False(t, found)
@@ -4931,6 +4938,39 @@ func TestPlaneFromReport(t *testing.T) {
 		_, err := ss.planeFromReport(sr)
 		assert.Error(t, err)
 	})
+
+	t.Run("a PCC without an SR path setup type is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		noSR := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), nil, 0)
+
+		sr := newTestStateReport(t, 1, 0)
+		sr.LSPObject.SrcAddr = netip.MustParseAddr("10.0.0.1")
+		matchAssociationSourceToSender(sr)
+		sr.LSPObject.DstAddr = netip.MustParseAddr("10.0.0.2")
+
+		_, err := noSR.planeFromReport(sr)
+		assert.ErrorContains(t, err, "does not advertise a Segment Routing path setup type")
+	})
+}
+
+func TestComputePathFromTED_UnresolvablePlane(t *testing.T) {
+	t.Parallel()
+
+	srcAddr := netip.MustParseAddr("10.0.0.1")
+	dstAddr := netip.MustParseAddr("10.0.0.2")
+	srcNode, dstNode := newLinkedSRMPLSNodes(srcAddr, dstAddr, 10)
+	ted := &table.LsTED{Nodes: map[string]*table.LsNode{srcNode.RouterID: srcNode, dstNode.RouterID: dstNode}}
+
+	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), ted, 0)
+
+	sr := newTestStateReport(t, 1, 0)
+	sr.LSPObject.SrcAddr = srcAddr
+	matchAssociationSourceToSender(sr)
+	sr.LSPObject.DstAddr = dstAddr
+
+	_, err := ss.computePathFromTED(sr, ted)
+	assert.ErrorContains(t, err, "resolve underlay plane")
 }
 
 func TestResolveColorPreference_CiscoLegacy(t *testing.T) {
@@ -6048,4 +6088,40 @@ func TestSessionLocalAddr(t *testing.T) {
 			assert.Equal(t, tt.want, ss.localAddr())
 		})
 	}
+}
+
+func TestHandlePeerOpen_RejectsUnsupportedSRv6MSDType(t *testing.T) {
+	t.Parallel()
+
+	conn := &fakeConn{r: bytes.NewReader(nil)}
+	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), conn, logger.NewNop(), nil, 0)
+
+	caps := []pcep.CapabilityInterface{
+		pcep.NewSRv6PCECapability(false, pcep.MSD{Type: 99, Value: 5}), // MSD-Type 99 is unassigned
+	}
+
+	neg := &openNegotiation{}
+	require.ErrorContains(t, ss.handlePeerOpen(openMessageBodyWithCaps(t, 1, 30, 120, caps), neg),
+		"unsupported MSD-Type 99")
+
+	assert.False(t, neg.remoteOK, "an Open with an unsupported MSD-Type must not be accepted")
+
+	writes := conn.writes()
+	require.Len(t, writes, 1)
+	assertPCErr(t, writes[0], pcepErrorValueInvalidOpenMessage)
+}
+
+func TestRejectOnUnsupportedSRv6MSDType_IgnoresOtherCapabilities(t *testing.T) {
+	t.Parallel()
+
+	conn := &fakeConn{r: bytes.NewReader(nil)}
+	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), conn, logger.NewNop(), nil, 0)
+
+	caps := []pcep.CapabilityInterface{
+		&pcep.StatefulPCECapability{},
+		pcep.NewSRv6PCECapability(false), // no MSDs at all
+	}
+
+	require.NoError(t, ss.rejectOnUnsupportedSRv6MSDType(caps))
+	assert.Empty(t, conn.writes())
 }

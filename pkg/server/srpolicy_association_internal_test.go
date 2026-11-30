@@ -220,6 +220,11 @@ func TestHandleStateReport_InvalidSRPolicyAssociationParameters(t *testing.T) {
 			wantErrorType:  pcepErrorTypeAssociationError,
 			wantErrorValue: pcepErrorValueSRPolicyIdentifierMismatch,
 		},
+		"MissingEndpoint": {
+			modify:         func(sr *pcep.StateReport) { sr.AssociationObjects[0].ExtendedAssociationID().Endpoint = netip.Addr{} },
+			wantErrorType:  pcepErrorTypeAssociationError,
+			wantErrorValue: pcepErrorValueSRPolicyIdentifierMismatch,
+		},
 		"MissingCandidatePathIdentifier": {
 			modify:         withoutTLV(pcep.TLVSRPolicyCPathID),
 			wantErrorType:  pcepErrorTypeMandatoryObjectMissing,
@@ -449,4 +454,82 @@ func TestValidateEndpointFamilyForPeer_SRPANegotiatedJuniper(t *testing.T) {
 		&pcep.SRPolicyCapability{},
 	})
 	require.NoError(t, negotiated.validateEndpointFamilyForPeer(ipv6))
+}
+
+func TestValidateSRPolicyAssociation_PCErrSendFailureIsReported(t *testing.T) {
+	t.Parallel()
+
+	server, client := newTCPConnPair(t)
+	t.Cleanup(func() { assert.NoError(t, client.Close()) })
+	require.NoError(t, server.Close()) // the PCErr can no longer be written
+
+	peerCaps := srpaNegotiatedPeerCaps()
+	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), server, logger.NewNop(), nil, 0)
+	ss.commitPeerOpen(OpenParams{SessionID: 1, Keepalive: 30, DeadTimer: 120}, pcep.DeterminePccType(peerCaps), peerCaps)
+
+	sr := newTestStateReport(t, 9, 0)
+	sr.AssociationObjects[0].AssocID = 0
+
+	require.ErrorContains(t, ss.validateSRPolicyAssociation(sr), "failed to send PCErr")
+}
+
+// otherEroSubobject represents a non-SR ERO subobject.
+type otherEroSubobject struct{ pcep.EroSubobject }
+
+func TestIsSRPolicyLSP(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		sr   *pcep.StateReport
+		want bool
+	}{
+		"NoSRPAndNoERO": {
+			sr: &pcep.StateReport{},
+		},
+		"SRPWithoutPathSetupTypeAndNoERO": {
+			sr: &pcep.StateReport{SrpObject: &pcep.SrpObject{}},
+		},
+		"ERONonSRSubobjectsOnly": {
+			sr: &pcep.StateReport{EroObject: &pcep.EroObject{EroSubobjects: []pcep.EroSubobject{otherEroSubobject{}}}},
+		},
+		"EROWithSRv6Subobject": {
+			sr:   &pcep.StateReport{EroObject: &pcep.EroObject{EroSubobjects: []pcep.EroSubobject{&pcep.SRv6EroSubobject{}}}},
+			want: true,
+		},
+	}
+
+	for name, tt := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tt.want, isSRPolicyLSP(tt.sr))
+		})
+	}
+}
+
+func TestSameAssociationGroup(t *testing.T) {
+	t.Parallel()
+
+	src := netip.MustParseAddr("10.0.0.1")
+	newAssoc := func(withExt bool) *pcep.AssociationObject {
+		a := &pcep.AssociationObject{AssocType: pcep.AssocTypeSRPolicyAssociation, AssocID: 1, AssocSrc: src}
+		if withExt {
+			a.TLVs = []pcep.TLVInterface{&pcep.ExtendedAssociationID{Color: 100, Endpoint: netip.MustParseAddr("10.0.0.2")}}
+		}
+
+		return a
+	}
+
+	other := newAssoc(true)
+	other.AssocType = pcep.AssocTypeSRPolicyAssociationJuniper
+
+	otherColor := newAssoc(true)
+	otherColor.ExtendedAssociationID().Color = 200
+
+	assert.True(t, sameAssociationGroup(newAssoc(true), newAssoc(true)))
+	assert.True(t, sameAssociationGroup(newAssoc(false), newAssoc(false)), "both without the Extended Association ID TLV")
+	assert.False(t, sameAssociationGroup(newAssoc(true), newAssoc(false)), "only one carries the Extended Association ID TLV")
+	assert.False(t, sameAssociationGroup(newAssoc(false), newAssoc(true)))
+	assert.False(t, sameAssociationGroup(newAssoc(true), other), "different Association Type")
+	assert.False(t, sameAssociationGroup(newAssoc(true), otherColor), "different Extended Association ID")
 }

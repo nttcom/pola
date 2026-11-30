@@ -27,10 +27,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	spb "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/anypb"
 )
 
 const (
@@ -3640,4 +3642,48 @@ func TestDeleteSession(t *testing.T) {
 		require.NoError(t, err)
 		assert.Nil(t, pce.SearchSession(peerAddr), "expected the session to be removed from the PCE")
 	})
+}
+
+// grpcStatusError preserves a gRPC status that status.New().Err() cannot represent.
+type grpcStatusError struct{ st *status.Status }
+
+func (e grpcStatusError) Error() string              { return e.st.Message() }
+func (e grpcStatusError) GRPCStatus() *status.Status { return e.st }
+
+func TestWrapStatusError_UndecodableDetailsAreDropped(t *testing.T) {
+	t.Parallel()
+
+	// An unregistered Any type makes Details() return an error.
+	st := status.FromProto(&spb.Status{
+		Code:    int32(codes.InvalidArgument),
+		Message: "bad request",
+		Details: []*anypb.Any{{TypeUrl: "type.googleapis.com/pola.test.Unregistered", Value: []byte{1}}},
+	})
+
+	got := wrapStatusError(st.Err(), "context")
+	gotStatus, ok := status.FromError(got)
+	require.True(t, ok)
+	assert.Equal(t, codes.InvalidArgument, gotStatus.Code())
+	assert.Equal(t, "context: bad request", gotStatus.Message())
+	assert.Empty(t, gotStatus.Proto().GetDetails())
+}
+
+func TestWrapStatusError_DetailsCannotBeAttachedToOKStatus(t *testing.T) {
+	t.Parallel()
+
+	detail, err := anypb.New(&errdetails.ErrorInfo{Reason: "r"})
+	require.NoError(t, err)
+
+	st := status.FromProto(&spb.Status{Code: int32(codes.OK), Message: "odd", Details: []*anypb.Any{detail}})
+
+	got := wrapStatusError(grpcStatusError{st: st}, "context")
+	assert.NoError(t, got, "an OK status carries no error")
+}
+
+func TestResolvePathScope_NilTED(t *testing.T) {
+	t.Parallel()
+
+	_, err := resolvePathScope(nil, "1.1.1.1", pb.AddressFamily_ADDRESS_FAMILY_UNSPECIFIED, pb.DataPlane_DATA_PLANE_UNSPECIFIED)
+	require.Error(t, err)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 }

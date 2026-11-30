@@ -475,6 +475,14 @@ func TestBuildWaypointSegment(t *testing.T) {
 			scope:       PathScope{Plane: table.Plane{Family: table.AFIPv6}},
 			wantErr:     "data plane must be specified to build a waypoint segment",
 		},
+		{
+			name:           "explicit SRv6 SID on a node without SRv6 SIDs is a topology limitation",
+			node:           &table.LsNode{RouterID: "1.1.1.1"},
+			explicitSID:    cspfInternalTestOverrideSID,
+			scope:          cspfInternalTestScopeV6SRv6,
+			wantErr:        "no SRv6 SIDs available",
+			wantTopoReason: reasonTEDDataIncomplete,
+		},
 	}
 
 	for _, tt := range tests {
