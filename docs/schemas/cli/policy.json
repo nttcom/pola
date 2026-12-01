@@ -1,5 +1,7 @@
 {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://nttcom.github.io/pola/schemas/cli/policy.json",
+    "title": "pola sr-policy add input file",
     "type": "object",
     "properties": {
         "asn": {
@@ -39,8 +41,10 @@
                     "type": "object",
                     "properties": {
                         "preference": {
+                            "description": "Candidate path preference. 0 or omitted means 100.",
                             "type": "integer",
-                            "minimum": 1
+                            "minimum": 0,
+                            "maximum": 4294967295
                         },
                         "dynamic": {
                             "type": "object",
@@ -99,7 +103,7 @@
                     "additionalProperties": false
                 }
             },
-            "required": ["pcepSessionAddr", "name", "color", "candidatePath"],
+            "required": ["pcepSessionAddr", "color", "candidatePath"],
             "additionalProperties": false,
             "oneOf": [
                 {

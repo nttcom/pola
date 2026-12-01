@@ -956,6 +956,7 @@ func TestTLVMap(t *testing.T) {
 		"SRPolicyCPathID":         {TLVSRPolicyCPathID, &SRPolicyCandidatePathIdentifier{}},
 		"SRPolicyCPathPreference": {TLVSRPolicyCPathPreference, &SRPolicyCandidatePathPreference{}},
 		"Color":                   {TLVColor, &Color{}},
+		"SRPolicyCapability":      {TLVSRPolicyCapability, &SRPolicyCapability{}},
 
 		"ExtendedAssociationIDIPv4Juniper": {TLVExtendedAssociationIDIPv4Juniper, &ExtendedAssociationIDIPv4Juniper{}},
 		"SRPolicyCPathIDJuniper":           {TLVSRPolicyCPathIDJuniper, &SRPolicyCandidatePathIdentifierJuniper{}},

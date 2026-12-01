@@ -77,9 +77,17 @@ type segment struct {
 	SIDStructure      string  `yaml:"sidStructure"`
 	LocalInterfaceID  *uint32 `yaml:"localInterfaceId"`
 	RemoteInterfaceID *uint32 `yaml:"remoteInterfaceId"`
+	Behavior          uint16  `yaml:"behavior"`
+	SIDAbsent         bool    `yaml:"sidAbsent"`
+	DataPlane         string  `yaml:"dataPlane"`
 }
 
-func toPBSegment(s segment) *pb.Segment {
+func toPBSegment(s segment) (*pb.Segment, error) {
+	dataPlane, err := parseDataPlane(s.DataPlane)
+	if err != nil {
+		return nil, err
+	}
+
 	return &pb.Segment{
 		Sid:           s.SID,
 		LocalAddr:     s.LocalAddr,
@@ -87,7 +95,10 @@ func toPBSegment(s segment) *pb.Segment {
 		SidStructure:  s.SIDStructure,
 		LocalIfaceId:  s.LocalInterfaceID,
 		RemoteIfaceId: s.RemoteInterfaceID,
-	}
+		Behavior:      uint32(s.Behavior),
+		SidAbsent:     s.SIDAbsent,
+		DataPlane:     dataPlane,
+	}, nil
 }
 
 type waypoint struct {
@@ -357,7 +368,12 @@ func buildPBCandidatePath(cp candidatePath) (*pb.CandidatePath, error) {
 
 		segmentList := make([]*pb.Segment, 0, len(cp.Explicit.SegmentList))
 		for _, s := range cp.Explicit.SegmentList {
-			segmentList = append(segmentList, toPBSegment(s))
+			pbSegment, err := toPBSegment(s)
+			if err != nil {
+				return nil, err
+			}
+
+			segmentList = append(segmentList, pbSegment)
 		}
 
 		return &pb.CandidatePath{

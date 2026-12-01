@@ -6,6 +6,7 @@
 package pcep_test
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -32,7 +33,7 @@ func TestDefaultCapabilities(t *testing.T) {
 	t.Parallel()
 
 	caps := pcep.DefaultCapabilities()
-	require.Len(t, caps, 4)
+	require.Len(t, caps, 5)
 
 	statefulCap, ok := caps[0].(*pcep.StatefulPCECapability)
 	require.True(t, ok, "expected DefaultCapabilities[0] to be a StatefulPCECapability")
@@ -64,8 +65,14 @@ func TestDefaultCapabilities(t *testing.T) {
 	assert.NotContains(t, assocCap.AssocTypes, pcep.AssocTypeSRPolicyAssociationCisco)
 	assert.NotContains(t, assocCap.AssocTypes, pcep.AssocTypeSRPolicyAssociationJuniper)
 
-	multipathCap, ok := caps[3].(*pcep.MultipathCapability)
-	require.True(t, ok, "expected DefaultCapabilities[3] to be a MultipathCapability")
+	srPolicyCap, ok := caps[3].(*pcep.SRPolicyCapability)
+	require.True(t, ok, "expected DefaultCapabilities[3] to be an SRPolicyCapability")
+	// RFC 9862 §5.1: SRPOLICY-CAPABILITY accompanies SRPA in ASSOC-TYPE-LIST.
+	// Pola does not support the P/E/I/L features.
+	assert.Equal(t, &pcep.SRPolicyCapability{}, srPolicyCap)
+
+	multipathCap, ok := caps[4].(*pcep.MultipathCapability)
+	require.True(t, ok, "expected DefaultCapabilities[4] to be a MultipathCapability")
 	assert.Equal(t, uint16(1), multipathCap.MaxMultipaths)
 	assert.False(t, multipathCap.IsWeightedSupported)
 	assert.False(t, multipathCap.IsOppositeDirSupported)
@@ -134,4 +141,71 @@ func TestDefaultCapabilities_WireRoundTrip(t *testing.T) {
 		require.Len(t, decodedTLVs, 1)
 		assert.Equal(t, capability, decodedTLVs[0], "%T round-trip mismatch", capability)
 	}
+}
+
+func TestCapabilityNegotiationHelpers(t *testing.T) {
+	t.Parallel()
+
+	color := &pcep.StatefulPCECapability{ColorCapability: true}
+	noColor := &pcep.StatefulPCECapability{}
+	srpaList := &pcep.AssocTypeList{AssocTypes: []pcep.AssocType{pcep.AssocTypeSRPolicyAssociation}}
+	ciscoList := &pcep.AssocTypeList{AssocTypes: []pcep.AssocType{pcep.AssocTypeSRPolicyAssociationCisco}}
+	srPolicyCap := &pcep.SRPolicyCapability{}
+	local := pcep.DefaultCapabilities()
+
+	cases := map[string]struct {
+		peer           []pcep.CapabilityInterface
+		wantColor      bool
+		wantAdvertises bool
+		wantExchanged  bool
+		wantNegotiated bool
+		wantAssocType  bool
+	}{
+		"Nothing":                 {peer: nil},
+		"ColorOnly":               {peer: []pcep.CapabilityInterface{color}, wantColor: true},
+		"ColorFlagClear":          {peer: []pcep.CapabilityInterface{noColor}},
+		"AssocTypeListOnly":       {peer: []pcep.CapabilityInterface{srpaList}, wantAdvertises: true, wantAssocType: true},
+		"SRPolicyCapabilityOnly":  {peer: []pcep.CapabilityInterface{srPolicyCap}, wantAdvertises: true, wantExchanged: true},
+		"CiscoLegacyWithCapTLV":   {peer: []pcep.CapabilityInterface{ciscoList, srPolicyCap}, wantAdvertises: true, wantExchanged: true},
+		"FullSRPolicyAssociation": {peer: []pcep.CapabilityInterface{color, srpaList, srPolicyCap}, wantColor: true, wantAdvertises: true, wantExchanged: true, wantNegotiated: true, wantAssocType: true},
+	}
+
+	for name, tt := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tt.wantColor, pcep.HasColorCapability(tt.peer))
+			assert.Equal(t, tt.wantAdvertises, pcep.AdvertisesSRPolicyAssociation(tt.peer))
+			assert.Equal(t, tt.wantExchanged, pcep.SRPolicyCapabilityExchanged(local, tt.peer))
+			assert.Equal(t, tt.wantNegotiated, pcep.SRPolicyAssociationNegotiated(local, tt.peer))
+			assert.Equal(t, tt.wantAssocType, pcep.SRPolicyAssociationTypeExchanged(local, tt.peer))
+		})
+	}
+
+	// Exchange requires the TLV on both sides.
+	full := []pcep.CapabilityInterface{color, srpaList, srPolicyCap}
+	localWithoutCapTLV := []pcep.CapabilityInterface{color, srpaList}
+	assert.False(t, pcep.SRPolicyCapabilityExchanged(localWithoutCapTLV, full))
+	assert.False(t, pcep.SRPolicyAssociationNegotiated(localWithoutCapTLV, full))
+	assert.True(t, pcep.SRPolicyAssociationTypeExchanged(localWithoutCapTLV, full))
+}
+
+// Pola advertises SRPOLICY-CAPABILITY with SR Policy Association in
+// ASSOC-TYPE-LIST (RFC 9862 §5.1); verify typed decoding.
+func TestDefaultCapabilities_OpenCarriesSRPolicyCapability(t *testing.T) {
+	t.Parallel()
+
+	raw, err := pcep.NewOpenMessage(1, 30, 120, pcep.DefaultCapabilities()).Serialize()
+	require.NoError(t, err)
+
+	assert.True(t, bytes.Contains(raw, []byte{0x00, 0x47, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00}),
+		"Open must carry SRPOLICY-CAPABILITY (type 71, length 4, no flags)")
+	assert.True(t, bytes.Contains(raw, []byte{0x00, 0x23, 0x00, 0x02, 0x00, 0x06}),
+		"Open must carry ASSOC-TYPE-LIST listing SR Policy Association (6)")
+
+	decoded := &pcep.OpenMessage{}
+	require.NoError(t, decoded.DecodeFromBytes(raw[pcep.CommonHeaderLength:]))
+	assert.True(t, pcep.HasSRPolicyCapability(decoded.OpenObject.Caps))
+	assert.True(t, pcep.AdvertisesSRPolicyAssociation(decoded.OpenObject.Caps))
+	assert.True(t, pcep.SRPolicyAssociationNegotiated(pcep.DefaultCapabilities(), decoded.OpenObject.Caps))
 }

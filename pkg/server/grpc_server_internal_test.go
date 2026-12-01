@@ -27,10 +27,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	spb "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/anypb"
 )
 
 const (
@@ -1246,6 +1248,7 @@ func TestConvertSegment_SRMPLS_SidAbsent(t *testing.T) {
 
 	pbSeg := convertSegment(seg)
 	assert.True(t, pbSeg.GetSidAbsent())
+	assert.Equal(t, "0", pbSeg.GetSid(), "legacy v1 clients expect sid 0")
 
 	enriched, err := newEnrichedSegment(pbSeg, false)
 	require.NoError(t, err)
@@ -2107,6 +2110,172 @@ func TestNewEnrichedSegmentSRMPLS_SubobjectValidationErrors(t *testing.T) {
 
 			_, err := newEnrichedSegment(tt.segment, false)
 			assert.Error(t, err)
+		})
+	}
+}
+
+func TestNewEnrichedSegment_SidAbsent(t *testing.T) {
+	t.Parallel()
+
+	t.Run("legacy SR-MPLS sid 0 without data plane", func(t *testing.T) {
+		t.Parallel()
+
+		seg, err := newEnrichedSegment(&pb.Segment{SidAbsent: true, Sid: "0", LocalAddr: testAddrA}, false)
+		require.NoError(t, err)
+
+		mplsSeg, ok := seg.(table.SegmentSRMPLS)
+		require.Truef(t, ok, "segment type: got %T, want table.SegmentSRMPLS", seg)
+		assert.True(t, mplsSeg.SidAbsent)
+	})
+
+	t.Run("SR-MPLS node NAI", func(t *testing.T) {
+		t.Parallel()
+
+		seg, err := newEnrichedSegment(&pb.Segment{SidAbsent: true, DataPlane: pb.DataPlane_DATA_PLANE_SR_MPLS, LocalAddr: testAddrA}, false)
+		require.NoError(t, err)
+
+		mplsSeg, ok := seg.(table.SegmentSRMPLS)
+		require.Truef(t, ok, "segment type: got %T, want table.SegmentSRMPLS", seg)
+		assert.True(t, mplsSeg.SidAbsent)
+		assert.Equal(t, testAddrA, mplsSeg.LocalAddr.String())
+	})
+
+	t.Run("SR-MPLS with an IPv6 adjacency NAI", func(t *testing.T) {
+		t.Parallel()
+
+		seg, err := newEnrichedSegment(&pb.Segment{
+			SidAbsent: true, DataPlane: pb.DataPlane_DATA_PLANE_SR_MPLS,
+			LocalAddr: "2001:db8::1", RemoteAddr: "2001:db8::2",
+		}, true)
+		require.NoError(t, err)
+		assert.IsType(t, table.SegmentSRMPLS{}, seg)
+	})
+
+	t.Run("SRv6 adjacency NAI with behavior", func(t *testing.T) {
+		t.Parallel()
+
+		seg, err := newEnrichedSegment(&pb.Segment{
+			SidAbsent: true, DataPlane: pb.DataPlane_DATA_PLANE_SRV6,
+			LocalAddr: "2001:db8::1", RemoteAddr: "2001:db8::2", Behavior: uint32(table.BehaviorENDX),
+		}, false)
+		require.NoError(t, err)
+
+		srv6Seg, ok := seg.(table.SegmentSRv6)
+		require.Truef(t, ok, "segment type: got %T, want table.SegmentSRv6", seg)
+		assert.True(t, srv6Seg.SidAbsent)
+		assert.False(t, srv6Seg.Sid.IsValid())
+		assert.Equal(t, table.BehaviorENDX, srv6Seg.Behavior)
+		assert.Equal(t, table.BehaviorENDX, srv6Seg.BehaviorOrDerived())
+	})
+
+	t.Run("data plane matching the SID is accepted", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := newEnrichedSegment(&pb.Segment{Sid: "16001", DataPlane: pb.DataPlane_DATA_PLANE_SR_MPLS}, false)
+		require.NoError(t, err)
+
+		_, err = newEnrichedSegment(&pb.Segment{Sid: testSRv6SID1, DataPlane: pb.DataPlane_DATA_PLANE_SRV6}, false)
+		require.NoError(t, err)
+	})
+
+	errTests := []struct {
+		name    string
+		segment *pb.Segment
+		wantErr string
+	}{
+		{
+			name:    "SID given",
+			segment: &pb.Segment{SidAbsent: true, DataPlane: pb.DataPlane_DATA_PLANE_SR_MPLS, Sid: "16001", LocalAddr: testAddrA},
+			wantErr: "must be empty when sidAbsent",
+		},
+		{
+			name:    "SRv6 SID given",
+			segment: &pb.Segment{SidAbsent: true, DataPlane: pb.DataPlane_DATA_PLANE_SRV6, Sid: testSRv6SID1, LocalAddr: "2001:db8::1"},
+			wantErr: "must be empty when sidAbsent",
+		},
+		{
+			name:    "no NAI",
+			segment: &pb.Segment{SidAbsent: true, DataPlane: pb.DataPlane_DATA_PLANE_SRV6},
+			wantErr: "requires localAddr",
+		},
+		{
+			name:    "no data plane",
+			segment: &pb.Segment{SidAbsent: true, LocalAddr: testAddrA},
+			wantErr: "dataPlane is required",
+		},
+		{
+			name:    "SRv6 with an IPv4 NAI",
+			segment: &pb.Segment{SidAbsent: true, DataPlane: pb.DataPlane_DATA_PLANE_SRV6, LocalAddr: testAddrA},
+			wantErr: "must be IPv6",
+		},
+		{
+			name: "SRv6 with a SID structure",
+			segment: &pb.Segment{
+				SidAbsent: true, DataPlane: pb.DataPlane_DATA_PLANE_SRV6, LocalAddr: "2001:db8::1", SidStructure: "32,16,0,80",
+			},
+			wantErr: "sidStructure",
+		},
+		{
+			name:    "data plane contradicts an MPLS label",
+			segment: &pb.Segment{Sid: "16001", DataPlane: pb.DataPlane_DATA_PLANE_SRV6},
+			wantErr: "does not match SID",
+		},
+		{
+			name:    "data plane contradicts an SRv6 SID",
+			segment: &pb.Segment{Sid: testSRv6SID1, DataPlane: pb.DataPlane_DATA_PLANE_SR_MPLS},
+			wantErr: "does not match SID",
+		},
+	}
+
+	for _, tt := range errTests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := newEnrichedSegment(tt.segment, false)
+			require.Error(t, err)
+			assert.Equal(t, codes.InvalidArgument, status.Code(err))
+			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
+}
+
+func TestConvertSegment_SRv6_SidAbsent(t *testing.T) {
+	t.Parallel()
+
+	seg := table.NewSIDAbsentSegmentSRv6()
+	seg.LocalAddr = netip.MustParseAddr("2001:db8::1")
+
+	pbSeg := convertSegment(seg)
+	assert.True(t, pbSeg.GetSidAbsent())
+	assert.Empty(t, pbSeg.GetSid())
+	assert.Equal(t, pb.DataPlane_DATA_PLANE_SRV6, pbSeg.GetDataPlane())
+
+	enriched, err := newEnrichedSegment(pbSeg, false)
+	require.NoError(t, err)
+	assert.True(t, table.SegmentsEqual(seg, enriched))
+}
+
+func TestNewEnrichedSegmentSRMPLS_RejectsSRv6OnlyFields(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		segment *pb.Segment
+		wantErr string
+	}{
+		{name: "sidStructure", segment: &pb.Segment{Sid: "16001", SidStructure: "32,16,0,80"}, wantErr: "sidStructure is valid only for SRv6"},
+		{name: "behavior", segment: &pb.Segment{Sid: "16001", Behavior: uint32(table.BehaviorEND)}, wantErr: "behavior is valid only for SRv6"},
+		{name: "behavior on SID-absent", segment: &pb.Segment{SidAbsent: true, DataPlane: pb.DataPlane_DATA_PLANE_SR_MPLS, LocalAddr: testAddrA, Behavior: uint32(table.BehaviorEND)}, wantErr: "behavior is valid only for SRv6"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := newEnrichedSegment(tt.segment, false)
+			require.Error(t, err)
+			assert.Equal(t, codes.InvalidArgument, status.Code(err))
+			assert.Contains(t, err.Error(), tt.wantErr)
 		})
 	}
 }
@@ -3640,4 +3809,56 @@ func TestDeleteSession(t *testing.T) {
 		require.NoError(t, err)
 		assert.Nil(t, pce.SearchSession(peerAddr), "expected the session to be removed from the PCE")
 	})
+}
+
+// grpcStatusError preserves a gRPC status that status.New().Err() cannot represent.
+type grpcStatusError struct{ st *status.Status }
+
+func (e grpcStatusError) Error() string              { return e.st.Message() }
+func (e grpcStatusError) GRPCStatus() *status.Status { return e.st }
+
+func TestWrapStatusError_UndecodableDetailsAreDropped(t *testing.T) {
+	t.Parallel()
+
+	// An unregistered Any type makes Details() return an error.
+	st := status.FromProto(&spb.Status{
+		Code:    int32(codes.InvalidArgument),
+		Message: "bad request",
+		Details: []*anypb.Any{{TypeUrl: "type.googleapis.com/pola.test.Unregistered", Value: []byte{1}}},
+	})
+
+	got := wrapStatusError(st.Err(), "context")
+	gotStatus, ok := status.FromError(got)
+	require.True(t, ok)
+	assert.Equal(t, codes.InvalidArgument, gotStatus.Code())
+	assert.Equal(t, "context: bad request", gotStatus.Message())
+	assert.Empty(t, gotStatus.Proto().GetDetails())
+}
+
+func TestWrapStatusError_DetailsCannotBeAttachedToOKStatus(t *testing.T) {
+	t.Parallel()
+
+	detail, err := anypb.New(&errdetails.ErrorInfo{Reason: "r"})
+	require.NoError(t, err)
+
+	st := status.FromProto(&spb.Status{Code: int32(codes.OK), Message: "odd", Details: []*anypb.Any{detail}})
+
+	got := wrapStatusError(grpcStatusError{st: st}, "context")
+	assert.NoError(t, got, "an OK status carries no error")
+}
+
+func TestResolvePathScope_NilTED(t *testing.T) {
+	t.Parallel()
+
+	_, err := resolvePathScope(nil, "1.1.1.1", pb.AddressFamily_ADDRESS_FAMILY_UNSPECIFIED, pb.DataPlane_DATA_PLANE_UNSPECIFIED)
+	require.Error(t, err)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+}
+
+func TestDataPlaneToPB(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, pb.DataPlane_DATA_PLANE_SRV6, dataPlaneToPB(table.SegmentSRv6{}))
+	assert.Equal(t, pb.DataPlane_DATA_PLANE_SR_MPLS, dataPlaneToPB(table.SegmentSRMPLS{}))
+	assert.Equal(t, pb.DataPlane_DATA_PLANE_UNSPECIFIED, dataPlaneToPB(unknownSegment{}))
 }

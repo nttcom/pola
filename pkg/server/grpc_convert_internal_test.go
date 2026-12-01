@@ -440,3 +440,12 @@ func TestWaypointsToPB(t *testing.T) {
 	assert.Equal(t, "r2", got[1].GetRouterId())
 	assert.Empty(t, got[1].GetSid())
 }
+
+func TestBuildCapability_SRPolicyCapabilityReportedByTLVType(t *testing.T) {
+	t.Parallel()
+
+	c := buildCapability(&pcep.SRPolicyCapability{})
+	assert.Equal(t, pb.CapabilityType_CAPABILITY_TYPE_UNKNOWN, c.GetType())
+	require.NotNil(t, c.GetUnknown())
+	assert.Equal(t, uint32(pcep.TLVSRPolicyCapability), c.GetUnknown().GetTlvType())
+}

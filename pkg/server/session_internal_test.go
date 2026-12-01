@@ -126,18 +126,42 @@ func (c *fakeConn) SetDeadline(_ time.Time) error      { return nil }
 func (c *fakeConn) SetWriteDeadline(_ time.Time) error { return nil }
 func (c *fakeConn) SetReadDeadline(_ time.Time) error  { return c.setReadDeadlineErr }
 
-// newTestStateReport builds a PCRpt state report for an SR-MPLS policy with an explicit path.
+// matchAssociationSourceToSender sets the Association Source to the LSP sender
+// address, as required by RFC 9862 §4.4.
+func matchAssociationSourceToSender(sr *pcep.StateReport) {
+	for _, assoc := range sr.AssociationObjects {
+		if assoc != nil && assoc.AssocType == pcep.AssocTypeSRPolicyAssociation {
+			assoc.AssocSrc = sr.LSPObject.SrcAddr
+		}
+	}
+}
+
+// testSRPAColor is the color of the SR Policy Association built by newTestStateReport.
+const testSRPAColor uint32 = 100
+
 func newTestStateReport(t *testing.T, plspID, srpID uint32) *pcep.StateReport {
 	t.Helper()
 
 	sr := pcep.NewStateReport()
-	sr.AssociationObjects = []*pcep.AssociationObject{{AssocType: pcep.AssocTypeSRPolicyAssociation}}
 
 	sr.SrpObject.SrpID = srpID
 	sr.LSPObject.PlspID = plspID
 	sr.LSPObject.Name = "pe01-policy1"
 	sr.LSPObject.SrcAddr = netip.MustParseAddr("10.255.0.1")
 	sr.LSPObject.DstAddr = netip.MustParseAddr("10.255.0.2")
+
+	// The Association Source matches the LSP sender (RFC 9862 §4.4).
+	// The Discriminator is unique per PLSP-ID (RFC 9862 §4.2).
+	assoc, err := pcep.NewAssociationObject(sr.LSPObject.SrcAddr, sr.LSPObject.DstAddr, testSRPAColor, 0)
+	require.NoError(t, err)
+
+	for _, tlv := range assoc.TLVs {
+		if cpath, ok := tlv.(*pcep.SRPolicyCandidatePathIdentifier); ok {
+			cpath.Discriminator = plspID
+		}
+	}
+
+	sr.AssociationObjects = []*pcep.AssociationObject{assoc}
 	sr.LSPObject.OFlag = 0x02
 
 	for _, sid := range []uint32{16002, 16003} {
@@ -4548,17 +4572,23 @@ func TestHandleSRPolicyWithPLSPID_CreateEroFromSegmentListErrorIsPropagated(t *t
 	srcAddr := netip.MustParseAddr("2001:db8:e::1")
 	dstAddr := netip.MustParseAddr("2001:db8:e::2")
 	srcNode, dstNode := newLinkedSRv6Nodes(srcAddr, dstAddr, 10)
+	// A SID structure wider than 128 bits makes the SID too large for an ERO subobject.
+	dstNode.SRv6SIDs[0].SIDStructure = &table.SIDStructure{LocalBlock: 100, LocalNode: 100}
 	ted := &table.LsTED{Nodes: map[string]*table.LsNode{srcNode.RouterID: srcNode, dstNode.RouterID: dstNode}}
 
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), ted, 0)
 	ss.commitPeerOpen(OpenParams{SessionID: 1, Keepalive: 30, DeadTimer: 120}, pcep.RFCCompliant,
-		[]pcep.CapabilityInterface{pcep.NewSRv6PCECapability(false)})
+		[]pcep.CapabilityInterface{&pcep.PathSetupTypeCapability{
+			PathSetupTypes: pcep.Psts{pcep.PathSetupTypeSRv6TE},
+			SubTLVs:        []pcep.TLVInterface{pcep.NewSRv6PCECapability(false)},
+		}})
 
 	sr := newTestStateReport(t, 1, 0)
 	sr.LSPObject.SrcAddr = srcAddr
+	matchAssociationSourceToSender(sr)
 	sr.LSPObject.DstAddr = dstAddr
 
-	require.Error(t, ss.handleStateReport(sr, pcep.NewPCRptMessage()))
+	require.ErrorContains(t, ss.handleStateReport(sr, pcep.NewPCRptMessage()), "ERO subobject")
 
 	_, found := ss.SearchSRPolicy(1)
 	assert.False(t, found, "SR Policy must not be registered when ERO construction fails")
@@ -4586,6 +4616,7 @@ func TestHandleSRPolicyWithPLSPID_ComputesPathFromTED(t *testing.T) {
 
 	sr := newTestStateReport(t, 1, 0)
 	sr.LSPObject.SrcAddr = srcAddr
+	matchAssociationSourceToSender(sr)
 	sr.LSPObject.DstAddr = dstAddr
 
 	require.NoError(t, ss.handleStateReport(sr, pcep.NewPCRptMessage()))
@@ -4612,12 +4643,15 @@ func TestHandleSRPolicyWithPLSPID_EmptyComputedPathIsRejected(t *testing.T) {
 	ted := &table.LsTED{Nodes: map[string]*table.LsNode{node.RouterID: node}}
 
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), ted, 0)
+	ss.commitPeerOpen(OpenParams{SessionID: 1, Keepalive: 30, DeadTimer: 120}, pcep.RFCCompliant,
+		[]pcep.CapabilityInterface{pcep.NewSRPCECapability(true, false, 0)})
 
 	sr := newTestStateReport(t, 1, 0)
 	sr.LSPObject.SrcAddr = selfAddr
+	matchAssociationSourceToSender(sr)
 	sr.LSPObject.DstAddr = selfAddr
 
-	require.Error(t, ss.handleStateReport(sr, pcep.NewPCRptMessage()))
+	require.ErrorContains(t, ss.handleStateReport(sr, pcep.NewPCRptMessage()), "SegmentList is empty")
 
 	_, found := ss.SearchSRPolicy(1)
 	assert.False(t, found)
@@ -4643,13 +4677,69 @@ func TestHandleSRPolicyWithPLSPID_SendPCUpdateFailureIsPropagated(t *testing.T) 
 
 	sr := newTestStateReport(t, 1, 0)
 	sr.LSPObject.SrcAddr = srcAddr
+	matchAssociationSourceToSender(sr)
 	sr.LSPObject.DstAddr = dstAddr
 
 	require.Error(t, ss.handleStateReport(sr, pcep.NewPCRptMessage()))
 
-	// The policy was registered before the PCUpd send failed.
+	// The PCUpd failed, so the policy keeps the reported path.
+	policy, found := ss.SearchSRPolicy(1)
+	require.True(t, found)
+	assert.Equal(t, []table.Segment{table.NewSegmentSRMPLS(16002), table.NewSegmentSRMPLS(16003)}, policy.SegmentList)
+}
+
+func TestHandleSRPolicyWithPLSPID_SendPCUpdateFailureWithoutReportedPathRegistersNothing(t *testing.T) {
+	t.Parallel()
+
+	srcAddr := netip.MustParseAddr("10.0.0.1")
+	dstAddr := netip.MustParseAddr("10.0.0.2")
+	srcNode, dstNode := newLinkedSRMPLSNodes(srcAddr, dstAddr, 10)
+	ted := &table.LsTED{Nodes: map[string]*table.LsNode{srcNode.RouterID: srcNode, dstNode.RouterID: dstNode}}
+
+	server, client := newTCPConnPair(t)
+	t.Cleanup(func() {
+		assert.NoError(t, client.Close(), "failed to close client connection")
+	})
+	require.NoError(t, server.Close(), "failed to close server connection")
+
+	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), server, logger.NewNop(), ted, 0)
+	ss.commitPeerOpen(OpenParams{SessionID: 1, Keepalive: 30, DeadTimer: 120}, pcep.RFCCompliant,
+		[]pcep.CapabilityInterface{pcep.NewSRPCECapability(true, false, 0)})
+
+	sr := newTestStateReport(t, 1, 0)
+	sr.LSPObject.SrcAddr = srcAddr
+	matchAssociationSourceToSender(sr)
+	sr.LSPObject.DstAddr = dstAddr
+	sr.EroObject.EroSubobjects = nil
+
+	require.Error(t, ss.handleStateReport(sr, pcep.NewPCRptMessage()))
+
 	_, found := ss.SearchSRPolicy(1)
-	assert.True(t, found)
+	assert.False(t, found)
+}
+
+func TestHandleSRPolicyWithPLSPID_RejectedPCUpdKeepsStoredCandidatePath(t *testing.T) {
+	t.Parallel()
+
+	dyn := &table.DynamicPath{
+		Metric: table.TEMetric,
+		Plane:  table.Plane{Family: table.AFIPv4, DataPlane: table.DPSRMPLS},
+	}
+	ss, sr := newStoredDynamicSession(t, dyn)
+	// The PCC supports only SRv6, so the SR-MPLS path is rejected before PCUpd.
+	ss.commitPeerOpen(OpenParams{SessionID: 1, Keepalive: 30, DeadTimer: 120}, pcep.RFCCompliant,
+		[]pcep.CapabilityInterface{&pcep.PathSetupTypeCapability{
+			PathSetupTypes: pcep.Psts{pcep.PathSetupTypeSRv6TE},
+			SubTLVs:        []pcep.TLVInterface{pcep.NewSRv6PCECapability(false)},
+		}})
+
+	require.ErrorContains(t, ss.handleSRPolicyWithPLSPID(sr), "path setup type")
+
+	policy, found := ss.SearchSRPolicy(1)
+	require.True(t, found)
+	assert.Equal(t, []table.Segment{table.NewSegmentSRMPLS(16002), table.NewSegmentSRMPLS(16003)}, policy.SegmentList)
+	assert.Same(t, dyn, policy.CandidatePath.Dynamic)
+	assert.Equal(t, uint64(0), ss.Stats().UpdSent)
 }
 
 func newStoredDynamicSession(t *testing.T, dyn *table.DynamicPath) (*Session, *pcep.StateReport) {
@@ -4668,6 +4758,7 @@ func newStoredDynamicSession(t *testing.T, dyn *table.DynamicPath) (*Session, *p
 
 	sr := newTestStateReport(t, 1, 0)
 	sr.LSPObject.SrcAddr = srcAddr
+	matchAssociationSourceToSender(sr)
 	sr.LSPObject.DstAddr = dstAddr
 
 	return ss, sr
@@ -4830,6 +4921,7 @@ func TestPlaneFromReport(t *testing.T) {
 
 		sr := newTestStateReport(t, 1, 0)
 		sr.LSPObject.SrcAddr = netip.MustParseAddr("10.0.0.1")
+		matchAssociationSourceToSender(sr)
 		sr.LSPObject.DstAddr = netip.MustParseAddr("10.0.0.2")
 
 		plane, err := ss.planeFromReport(sr)
@@ -4843,6 +4935,7 @@ func TestPlaneFromReport(t *testing.T) {
 		ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), &table.LsTED{Nodes: map[string]*table.LsNode{}}, 0)
 		sr := newTestStateReport(t, 1, 0)
 		sr.LSPObject.SrcAddr = netip.MustParseAddr("10.0.0.1")
+		matchAssociationSourceToSender(sr)
 		sr.LSPObject.DstAddr = netip.MustParseAddr("10.0.0.2")
 		require.NoError(t, ss.RegisterSRPolicy(sr))
 
@@ -4865,6 +4958,7 @@ func TestPlaneFromReport(t *testing.T) {
 
 		sr := newTestStateReport(t, 1, 0)
 		sr.LSPObject.SrcAddr = netip.MustParseAddr("10.0.0.1")
+		matchAssociationSourceToSender(sr)
 		sr.LSPObject.DstAddr = netip.MustParseAddr("10.0.0.2")
 		require.NoError(t, ss.RegisterSRPolicy(sr))
 
@@ -4882,6 +4976,7 @@ func TestPlaneFromReport(t *testing.T) {
 
 		sr := newTestStateReport(t, 1, 0)
 		sr.LSPObject.SrcAddr = netip.MustParseAddr("10.0.0.1")
+		matchAssociationSourceToSender(sr)
 		sr.LSPObject.DstAddr = netip.MustParseAddr("2001:db8::1")
 
 		_, err := ss.planeFromReport(sr)
@@ -4898,6 +4993,39 @@ func TestPlaneFromReport(t *testing.T) {
 		_, err := ss.planeFromReport(sr)
 		assert.Error(t, err)
 	})
+
+	t.Run("a PCC without an SR path setup type is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		noSR := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), nil, 0)
+
+		sr := newTestStateReport(t, 1, 0)
+		sr.LSPObject.SrcAddr = netip.MustParseAddr("10.0.0.1")
+		matchAssociationSourceToSender(sr)
+		sr.LSPObject.DstAddr = netip.MustParseAddr("10.0.0.2")
+
+		_, err := noSR.planeFromReport(sr)
+		assert.ErrorContains(t, err, "does not advertise a Segment Routing path setup type")
+	})
+}
+
+func TestComputePathFromTED_UnresolvablePlane(t *testing.T) {
+	t.Parallel()
+
+	srcAddr := netip.MustParseAddr("10.0.0.1")
+	dstAddr := netip.MustParseAddr("10.0.0.2")
+	srcNode, dstNode := newLinkedSRMPLSNodes(srcAddr, dstAddr, 10)
+	ted := &table.LsTED{Nodes: map[string]*table.LsNode{srcNode.RouterID: srcNode, dstNode.RouterID: dstNode}}
+
+	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), ted, 0)
+
+	sr := newTestStateReport(t, 1, 0)
+	sr.LSPObject.SrcAddr = srcAddr
+	matchAssociationSourceToSender(sr)
+	sr.LSPObject.DstAddr = dstAddr
+
+	_, err := ss.computePathFromTED(sr, ted)
+	assert.ErrorContains(t, err, "resolve underlay plane")
 }
 
 func TestResolveColorPreference_CiscoLegacy(t *testing.T) {
@@ -4925,11 +5053,10 @@ func TestResolveColorPreference_AssociationColorTakesPrecedence(t *testing.T) {
 
 	sr := newTestStateReport(t, 1, 0)
 	sr.LSPObject.TLVs = append(sr.LSPObject.TLVs, &pcep.Color{Color: 999})
-	sr.AssociationObjects[0].TLVs = append(
-		sr.AssociationObjects[0].TLVs,
+	sr.AssociationObjects[0].TLVs = []pcep.TLVInterface{
 		pcep.NewExtendedAssociationID(55, netip.Addr{}),
 		&pcep.SRPolicyCandidatePathPreference{Preference: 33},
-	)
+	}
 
 	color, preference := ss.resolveColorPreference(sr)
 	assert.Equal(t, uint32(55), color, "Association color must take precedence over the LSP color TLV")
@@ -5000,6 +5127,7 @@ func TestUpdateOrCreatePolicy_InvalidSrcAddr(t *testing.T) {
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), nil, 0)
 	sr := newTestStateReport(t, 1, 0)
 	sr.LSPObject.SrcAddr = netip.Addr{}
+	sr.AssociationObjects[0].AssocSrc = netip.Addr{}
 
 	err := ss.updateOrCreatePolicy(sr, sr.EroObject.ToSegmentList(), 0, 0, table.PolicyUp)
 	assert.Error(t, err)
@@ -5011,8 +5139,9 @@ func TestUpdateOrCreatePolicy_DstAddrFallsBackToAssociationEndpoint(t *testing.T
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), nil, 0)
 	sr := newTestStateReport(t, 1, 0)
 	sr.LSPObject.DstAddr = netip.Addr{}
-	sr.AssociationObjects[0].TLVs = append(sr.AssociationObjects[0].TLVs,
-		pcep.NewExtendedAssociationID(0, netip.MustParseAddr("192.0.2.20")))
+	sr.AssociationObjects[0].TLVs = []pcep.TLVInterface{
+		pcep.NewExtendedAssociationID(0, netip.MustParseAddr("192.0.2.20")),
+	}
 
 	require.NoError(t, ss.updateOrCreatePolicy(sr, sr.EroObject.ToSegmentList(), 0, 0, table.PolicyUp))
 
@@ -5027,9 +5156,22 @@ func TestUpdateOrCreatePolicy_InvalidDstAddr(t *testing.T) {
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), nil, 0)
 	sr := newTestStateReport(t, 1, 0)
 	sr.LSPObject.DstAddr = netip.Addr{}
+	sr.AssociationObjects[0].TLVs = nil
 
 	err := ss.updateOrCreatePolicy(sr, sr.EroObject.ToSegmentList(), 0, 0, table.PolicyUp)
 	assert.Error(t, err)
+}
+
+func TestPolicyToUpdate_InvalidSrcAddrWithoutStoredPolicy(t *testing.T) {
+	t.Parallel()
+
+	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), nil, 0)
+	sr := newTestStateReport(t, 1, 0)
+	sr.LSPObject.SrcAddr = netip.Addr{}
+	sr.AssociationObjects[0].AssocSrc = netip.Addr{}
+
+	_, err := ss.policyToUpdate(sr)
+	require.ErrorContains(t, err, "invalid source address")
 }
 
 // RFC 8231 §7.3: a stale LSP-ID must not overwrite newer state.
@@ -5607,9 +5749,11 @@ func TestHandleStateReport_UnsupportedAssocTypeIsIgnoredForSRPolicySemantics(t *
 		},
 		{
 			AssocType: pcep.AssocTypeSRPolicyAssociation,
+			AssocID:   1,
 			AssocSrc:  netip.MustParseAddr("192.0.2.1"),
 			TLVs: []pcep.TLVInterface{
 				pcep.NewExtendedAssociationID(55, netip.MustParseAddr("192.0.2.2")),
+				&pcep.SRPolicyCandidatePathIdentifier{ProtocolOrigin: pcep.ProtocolOriginPCEP, OriginatorAddr: netip.MustParseAddr("192.0.2.1"), Discriminator: 1},
 				&pcep.SRPolicyCandidatePathPreference{Preference: 33},
 			},
 		},
@@ -5639,7 +5783,7 @@ func TestHandleStateReport_EveryUnsupportedAssocTypeIsReported(t *testing.T) {
 	sr := newTestStateReport(t, 1, 0)
 	sr.AssociationObjects = []*pcep.AssociationObject{
 		{AssocType: pcep.AssocTypeDisjointAssociation},
-		{AssocType: pcep.AssocTypeSRPolicyAssociation},
+		sr.AssociationObjects[0],
 		{AssocType: pcep.AssocTypePolicyAssociation},
 	}
 
@@ -5864,6 +6008,55 @@ func TestValidateSegmentListForPeer(t *testing.T) {
 	}
 }
 
+func TestValidateSegmentListForPeer_SIDAbsentRequiresNAI(t *testing.T) {
+	t.Parallel()
+
+	mplsAbsent := table.NewSIDAbsentSegmentSRMPLS()
+	mplsAbsent.LocalAddr = netip.MustParseAddr("10.0.0.1")
+	srv6Absent := table.NewSIDAbsentSegmentSRv6()
+	srv6Absent.LocalAddr = netip.MustParseAddr("2001:db8::1")
+
+	pstCap := func(pst pcep.Pst, sub pcep.TLVInterface) []pcep.CapabilityInterface {
+		return []pcep.CapabilityInterface{&pcep.PathSetupTypeCapability{
+			PathSetupTypes: pcep.Psts{pst},
+			SubTLVs:        []pcep.TLVInterface{sub},
+		}}
+	}
+
+	cases := map[string]struct {
+		caps    []pcep.CapabilityInterface
+		segs    []table.Segment
+		wantErr bool
+	}{
+		"SRMPLSNAISupported":    {pstCap(pcep.PathSetupTypeSRTE, pcep.NewSRPCECapability(true, true, 0)), []table.Segment{mplsAbsent}, false},
+		"SRMPLSNAIUnsupported":  {pstCap(pcep.PathSetupTypeSRTE, pcep.NewSRPCECapability(true, false, 0)), []table.Segment{mplsAbsent}, true},
+		"SRv6NAISupported":      {pstCap(pcep.PathSetupTypeSRv6TE, pcep.NewSRv6PCECapability(true)), []table.Segment{srv6Absent}, false},
+		"SRv6NAIUnsupported":    {pstCap(pcep.PathSetupTypeSRv6TE, pcep.NewSRv6PCECapability(false)), []table.Segment{srv6Absent}, true},
+		"NoSubTLV":              {[]pcep.CapabilityInterface{&pcep.PathSetupTypeCapability{PathSetupTypes: pcep.Psts{pcep.PathSetupTypeSRTE}}}, []table.Segment{mplsAbsent}, true},
+		"LegacyTopLevelSupport": {[]pcep.CapabilityInterface{pcep.NewSRPCECapability(true, true, 0)}, []table.Segment{mplsAbsent}, false},
+		"SIDPresentNeedsNoNAI":  {pstCap(pcep.PathSetupTypeSRTE, pcep.NewSRPCECapability(true, false, 0)), []table.Segment{table.NewSegmentSRMPLS(16001)}, false},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			server, _ := newTCPConnPair(t)
+
+			ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), server, logger.NewNop(), nil, 0)
+			ss.commitPeerOpen(OpenParams{SessionID: 1, Keepalive: 30, DeadTimer: 120}, pcep.RFCCompliant, tc.caps)
+
+			err := ss.validateSegmentListForPeer(tc.segs)
+			if tc.wantErr {
+				require.ErrorContains(t, err, "NAI resolution")
+				return
+			}
+
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestPeerMaxSIDs_PSTNotInPathSetupTypeListIsUnbounded(t *testing.T) {
 	t.Parallel()
 
@@ -6011,4 +6204,40 @@ func TestSessionLocalAddr(t *testing.T) {
 			assert.Equal(t, tt.want, ss.localAddr())
 		})
 	}
+}
+
+func TestHandlePeerOpen_RejectsUnsupportedSRv6MSDType(t *testing.T) {
+	t.Parallel()
+
+	conn := &fakeConn{r: bytes.NewReader(nil)}
+	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), conn, logger.NewNop(), nil, 0)
+
+	caps := []pcep.CapabilityInterface{
+		pcep.NewSRv6PCECapability(false, pcep.MSD{Type: 99, Value: 5}), // MSD-Type 99 is unassigned
+	}
+
+	neg := &openNegotiation{}
+	require.ErrorContains(t, ss.handlePeerOpen(openMessageBodyWithCaps(t, 1, 30, 120, caps), neg),
+		"unsupported MSD-Type 99")
+
+	assert.False(t, neg.remoteOK, "an Open with an unsupported MSD-Type must not be accepted")
+
+	writes := conn.writes()
+	require.Len(t, writes, 1)
+	assertPCErr(t, writes[0], pcepErrorValueInvalidOpenMessage)
+}
+
+func TestRejectOnUnsupportedSRv6MSDType_IgnoresOtherCapabilities(t *testing.T) {
+	t.Parallel()
+
+	conn := &fakeConn{r: bytes.NewReader(nil)}
+	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), conn, logger.NewNop(), nil, 0)
+
+	caps := []pcep.CapabilityInterface{
+		&pcep.StatefulPCECapability{},
+		pcep.NewSRv6PCECapability(false), // no MSDs at all
+	}
+
+	require.NoError(t, ss.rejectOnUnsupportedSRv6MSDType(caps))
+	assert.Empty(t, conn.writes())
 }

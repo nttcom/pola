@@ -42,6 +42,17 @@ func TestNewSessionCmd_RunE(t *testing.T) {
 	})
 }
 
+func TestNewSessionCmd_RunE_InvalidArgs(t *testing.T) {
+	t.Parallel()
+
+	fake := &fakePCEServiceClient{}
+	cmd := newSessionCmd(&cli{client: fake})
+
+	err := cmd.RunE(cmd, []string{"not-an-address"})
+	require.ErrorContains(t, err, "invalid peer address")
+	assert.Nil(t, fake.sessionListReq, "no gRPC call may be made for invalid arguments")
+}
+
 func TestNewSessionCmd_PassesParsedArgs(t *testing.T) {
 	t.Parallel()
 

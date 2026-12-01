@@ -181,9 +181,12 @@ func buildCapability(capability pcep.CapabilityInterface) *pb.Capability {
 		c.Detail = &pb.Capability_VendorInformation{VendorInformation: &pb.VendorInformationCapability{
 			EnterpriseNumber: uint32(tlv.EnterpriseNumber),
 		}}
-	case *pcep.UnknownTLV:
+	case *pcep.UnknownTLV, *pcep.SRPolicyCapability:
+		// SRPOLICY-CAPABILITY carries only a Flags field with no defined bits
+		// (RFC 9862 §5.1), so presence is all the API needs to report.
+		// Negotiation is handled internally by pcep.SRPolicyCapabilityExchanged.
 		c.Detail = &pb.Capability_Unknown{Unknown: &pb.UnknownCapability{
-			TlvType: uint32(tlv.Typ),
+			TlvType: uint32(tlv.Type()),
 		}}
 	}
 
@@ -434,9 +437,14 @@ func toPBPolicyState(state table.PolicyState) pb.SRPolicyState {
 }
 
 func convertSegment(seg table.Segment) *pb.Segment {
-	pbSeg := &pb.Segment{Sid: seg.SidString()}
+	pbSeg := &pb.Segment{Sid: seg.SidString(), DataPlane: dataPlaneToPB(seg)}
 	switch v := seg.(type) {
 	case table.SegmentSRv6:
+		if v.SidAbsent {
+			pbSeg.Sid = ""
+			pbSeg.SidAbsent = true
+		}
+
 		if v.LocalAddr.IsValid() {
 			pbSeg.LocalAddr = v.LocalAddr.String()
 		}
@@ -460,7 +468,12 @@ func convertSegment(seg table.Segment) *pb.Segment {
 			pbSeg.RemoteAddr = v.RemoteAddr.String()
 		}
 
-		pbSeg.SidAbsent = v.SidAbsent
+		if v.SidAbsent {
+			// Legacy v1 clients parse SID before checking sid_absent.
+			pbSeg.Sid = "0"
+			pbSeg.SidAbsent = true
+		}
+
 		setPBIfaceIDs(pbSeg, v.LocalIfaceID, v.RemoteIfaceID)
 	}
 

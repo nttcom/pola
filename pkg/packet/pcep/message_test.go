@@ -135,8 +135,8 @@ func TestNewPCInitiateMessage_OriginatorASNReachesWire(t *testing.T) {
 		opts        []pcep.Opt
 		expectedASN uint32
 	}{
-		"OriginatorASNSet":     {opts: []pcep.Opt{pcep.VendorSpecific(pcep.RFCCompliant), pcep.OriginatorASN(65000), pcep.OriginatorAddr(pceAddr)}, expectedASN: 65000},
-		"OriginatorASNOmitted": {opts: []pcep.Opt{pcep.VendorSpecific(pcep.RFCCompliant), pcep.OriginatorAddr(pceAddr)}, expectedASN: 0},
+		"OriginatorASNSet":     {opts: []pcep.Opt{pcep.VendorSpecific(pcep.RFCCompliant), pcep.SRPolicyAssociation(true), pcep.OriginatorASN(65000), pcep.OriginatorAddr(pceAddr)}, expectedASN: 65000},
+		"OriginatorASNOmitted": {opts: []pcep.Opt{pcep.VendorSpecific(pcep.RFCCompliant), pcep.SRPolicyAssociation(true), pcep.OriginatorAddr(pceAddr)}, expectedASN: 0},
 	}
 
 	for name, tt := range cases {
@@ -176,7 +176,18 @@ func TestNewPCInitiateMessage_OriginatorASNReachesWire(t *testing.T) {
 	}
 }
 
-// Verify object selection for each pcep.PccType.
+func hasColorTLV(o *pcep.LSPObject) bool {
+	for _, tlv := range o.TLVs {
+		if _, ok := tlv.(*pcep.Color); ok {
+			return true
+		}
+	}
+
+	return false
+}
+
+// RFC 9863 §2 prohibits the COLOR TLV for SR paths when Pola advertises
+// both color capability and SR Policy Association.
 func TestNewPCInitiateMessage_VendorObjectSelection(t *testing.T) {
 	t.Parallel()
 
@@ -186,6 +197,8 @@ func TestNewPCInitiateMessage_VendorObjectSelection(t *testing.T) {
 
 	cases := map[string]struct {
 		pccType         pcep.PccType
+		srpa            bool
+		peerColor       bool
 		wantAssociation bool
 		wantAssocType   pcep.AssocType
 		wantVendorInfo  bool
@@ -195,15 +208,43 @@ func TestNewPCInitiateMessage_VendorObjectSelection(t *testing.T) {
 			wantAssociation: true,
 			wantAssocType:   pcep.AssocTypeSRPolicyAssociationJuniper,
 		},
+		"JuniperLegacyPeerColor": {
+			pccType:         pcep.JuniperLegacy,
+			peerColor:       true,
+			wantAssociation: true,
+			wantAssocType:   pcep.AssocTypeSRPolicyAssociationJuniper,
+		},
+		"JuniperLegacyIgnoresSRPANegotiation": {
+			pccType:         pcep.JuniperLegacy,
+			srpa:            true,
+			wantAssociation: true,
+			wantAssocType:   pcep.AssocTypeSRPolicyAssociationJuniper,
+		},
 		"CiscoLegacy": {
 			pccType:        pcep.CiscoLegacy,
 			wantVendorInfo: true,
 		},
-		"RFCCompliant": {
+		"CiscoLegacyPeerColor": {
+			pccType:        pcep.CiscoLegacy,
+			peerColor:      true,
+			wantVendorInfo: true,
+		},
+		"RFCCompliantSRPANegotiated": {
 			pccType:         pcep.RFCCompliant,
+			srpa:            true,
+			peerColor:       true,
 			wantAssociation: true,
 			wantAssocType:   pcep.AssocTypeSRPolicyAssociation,
 			wantVendorInfo:  true,
+		},
+		"RFCCompliantSRPANotNegotiated": {
+			pccType:        pcep.RFCCompliant,
+			peerColor:      true,
+			wantVendorInfo: true,
+		},
+		"RFCCompliantNothingNegotiated": {
+			pccType:        pcep.RFCCompliant,
+			wantVendorInfo: true,
 		},
 	}
 
@@ -213,12 +254,14 @@ func TestNewPCInitiateMessage_VendorObjectSelection(t *testing.T) {
 
 			m, err := pcep.NewPCInitiateMessage(1, table.SRPolicy{
 				Name: testPolicyName, SegmentList: segmentList, Color: 100, CandidatePath: table.CandidatePath{Preference: 200}, Headend: srcAddr, Endpoint: dstAddr,
-			}, pcep.VendorSpecific(tt.pccType))
+			}, pcep.VendorSpecific(tt.pccType), pcep.SRPolicyAssociation(tt.srpa), pcep.PeerColorCapability(tt.peerColor),
+				pcep.LocalCapabilities(pcep.DefaultCapabilities()))
 			require.NoError(t, err, "NewPCInitiateMessage failed")
 
 			if tt.wantAssociation {
 				require.NotNil(t, m.AssociationObject, "AssociationObject should be set")
 				assert.Equal(t, tt.wantAssocType, m.AssociationObject.AssocType, "unexpected AssocType")
+				assert.Equal(t, uint32(100), m.AssociationObject.Color(), "color must be carried in the association")
 			} else {
 				assert.Nil(t, m.AssociationObject, "AssociationObject should not be set")
 			}
@@ -226,8 +269,67 @@ func TestNewPCInitiateMessage_VendorObjectSelection(t *testing.T) {
 			if tt.wantVendorInfo {
 				require.NotNil(t, m.VendorInformationObject, "VendorInformationObject should be set")
 				assert.Equal(t, pcep.EnterpriseNumberCisco, m.VendorInformationObject.EnterpriseNumber, "unexpected EnterpriseNumber")
+				assert.Equal(t, uint32(100), m.VendorInformationObject.Color())
+				assert.Equal(t, uint32(200), m.VendorInformationObject.Preference())
 			} else {
 				assert.Nil(t, m.VendorInformationObject, "VendorInformationObject should not be set")
+			}
+
+			assert.False(t, hasColorTLV(m.LSPObject), "COLOR TLV must not be sent for SR paths by a speaker advertising color and SRPA (RFC 9863 §2)")
+
+			raw, err := m.Serialize()
+			require.NoError(t, err)
+			assert.False(t, bytes.Contains(raw, []byte{0x00, 0x43, 0x00, 0x04, 0x00, 0x00, 0x00, 0x64}), "COLOR TLV found on the wire")
+		})
+	}
+}
+
+// Verify the RFC 9863 §2 COLOR TLV conditions across capability combinations.
+func TestNewPCInitiateMessage_ColorTLVConditions(t *testing.T) {
+	t.Parallel()
+
+	colorOnly := []pcep.CapabilityInterface{&pcep.StatefulPCECapability{ColorCapability: true}}
+	colorAndAssocList := []pcep.CapabilityInterface{
+		&pcep.StatefulPCECapability{ColorCapability: true},
+		&pcep.AssocTypeList{AssocTypes: []pcep.AssocType{pcep.AssocTypeSRPolicyAssociation}},
+	}
+	colorAndSRPolicyCap := []pcep.CapabilityInterface{&pcep.StatefulPCECapability{ColorCapability: true}, &pcep.SRPolicyCapability{}}
+	noColor := []pcep.CapabilityInterface{&pcep.StatefulPCECapability{}}
+
+	cases := map[string]struct {
+		pccType   pcep.PccType
+		local     []pcep.CapabilityInterface
+		peerColor bool
+		srpa      bool
+		wantColor bool
+	}{
+		"DefaultLocalCapabilities":        {pccType: pcep.RFCCompliant, local: nil, peerColor: true},
+		"LocalColorOnlyPeerColor":         {pccType: pcep.RFCCompliant, local: colorOnly, peerColor: true, wantColor: true},
+		"LocalColorOnlyCiscoPeerColor":    {pccType: pcep.CiscoLegacy, local: colorOnly, peerColor: true, wantColor: true},
+		"LocalColorOnlyJuniperPeerColor":  {pccType: pcep.JuniperLegacy, local: colorOnly, peerColor: true, wantColor: true},
+		"LocalColorOnlyPeerWithoutColor":  {pccType: pcep.RFCCompliant, local: colorOnly},
+		"LocalWithoutColor":               {pccType: pcep.RFCCompliant, local: noColor, peerColor: true},
+		"LocalAdvertisesSRPAInAssocList":  {pccType: pcep.RFCCompliant, local: colorAndAssocList, peerColor: true},
+		"LocalAdvertisesSRPolicyCapTLV":   {pccType: pcep.RFCCompliant, local: colorAndSRPolicyCap, peerColor: true},
+		"SRPAInMessageSuppressesColorTLV": {pccType: pcep.RFCCompliant, local: colorOnly, peerColor: true, srpa: true},
+	}
+
+	for name, tt := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			m, err := pcep.NewPCInitiateMessage(1, table.SRPolicy{
+				Name: testPolicyName, SegmentList: []table.Segment{table.NewSegmentSRMPLS(16001)}, Color: 100,
+				CandidatePath: table.CandidatePath{Preference: 200},
+				Headend:       netip.MustParseAddr("192.0.2.1"), Endpoint: netip.MustParseAddr("192.0.2.2"),
+			}, pcep.VendorSpecific(tt.pccType), pcep.LocalCapabilities(tt.local),
+				pcep.PeerColorCapability(tt.peerColor), pcep.SRPolicyAssociation(tt.srpa))
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.wantColor, hasColorTLV(m.LSPObject))
+
+			if tt.wantColor {
+				assert.Equal(t, uint32(100), m.LSPObject.Color())
 			}
 		})
 	}
@@ -740,6 +842,7 @@ func TestNewPCInitiateDeleteMessage(t *testing.T) {
 	assert.Nil(t, m.EroObject)
 	assert.Nil(t, m.AssociationObject)
 	assert.Nil(t, m.VendorInformationObject)
+	assert.False(t, hasColorTLV(m.LSPObject), "deletion must not carry a COLOR TLV")
 }
 
 func TestNewPCInitiateDeleteMessage_InvalidSegmentType(t *testing.T) {

@@ -1,0 +1,20 @@
+{
+  "name": "pola-docs",
+  "version": "0.0.0",
+  "scripts": {
+    "hugo": "hugo",
+    "serve": "hugo server",
+    "build": "hugo",
+    "build:production": "hugo --gc --minify",
+    "check:links": "node scripts/check-links.mjs",
+    "update:docsy": "hugo mod get github.com/docsy/docsy/theme@v0.18.1 && hugo mod tidy && hugo mod npm pack && npm install"
+  },
+  "type": "commonjs",
+  "private": true,
+  "devDependencies": {
+    "sass-embedded": "1.106.1"
+  },
+  "workspaces": [
+    "packages/hugoautogen"
+  ]
+}

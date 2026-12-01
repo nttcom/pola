@@ -2064,6 +2064,7 @@ func TestMonitorBGPLsEvents(t *testing.T) {
 	t.Run("triggers a debounced fetch and delivers the refreshed TED", testMonitorBGPLsEventsDebouncedFetch)
 	t.Run("re-establishes the watch stream after a receive error", testMonitorBGPLsEventsReestablishesStream)
 	t.Run("triggers a forced resync after reconnecting", testMonitorBGPLsEventsResyncsAfterReconnect)
+	t.Run("abandons a blocked delivery when the context is canceled", testMonitorBGPLsEventsDeliveryAbandonedOnCancel)
 }
 
 func testMonitorBGPLsEventsAlreadyCanceledContext(t *testing.T) {
@@ -2281,6 +2282,52 @@ func testMonitorBGPLsEventsDebouncedFetch(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("monitorLoop did not return after the context was canceled")
 	}
+}
+
+func testMonitorBGPLsEventsDeliveryAbandonedOnCancel(t *testing.T) {
+	t.Parallel()
+
+	server := &testGoBGPServer{
+		listPathResp: []*api.ListPathResponse{
+			{Destination: testNodeDestination(t, testRouterID1, "r1")},
+		},
+		watchEvents: []*api.WatchEventResponse{
+			{Event: &api.WatchEventResponse_Table{Table: &api.WatchEventResponse_TableEvent{}}},
+		},
+		watchEventHold: 5 * time.Second,
+	}
+	host, port := startTestGoBGPServer(t, server)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	tedChan := make(chan []table.TEDElem)
+	done := make(chan struct{})
+
+	go func() {
+		monitorLoop(ctx, host, port, tedChan, logger.NewNop(), monitorOptions{
+			debounceCooldown: 10 * time.Millisecond,
+			retryInterval:    10 * time.Millisecond,
+		})
+		close(done)
+	}()
+
+	select {
+	case <-tedChan:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for the initial TED sync")
+	}
+
+	// Wait for the debounced delivery to block on tedChan.
+	require.Eventually(t, func() bool { return server.listPathCalls.Load() >= 2 }, 5*time.Second, 5*time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("monitorLoop did not return after the context was canceled")
+	}
+
+	time.Sleep(100 * time.Millisecond) // Allow the delivery goroutine to exit.
 }
 
 func testMonitorBGPLsEventsReestablishesStream(t *testing.T) {

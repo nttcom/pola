@@ -285,6 +285,9 @@ type SegmentSRv6 struct {
 	RemoteAddr netip.Addr    `json:"remoteAddr,omitzero"`
 	Structure  *SIDStructure `json:"sidStructure,omitempty"`
 	USid       bool          `json:"uSid,omitempty"`
+	// SidAbsent indicates that the SID is omitted (RFC 9603 §4.3.1, S flag).
+	// The NAI identifies the segment.
+	SidAbsent bool `json:"sidAbsent,omitempty"`
 	// Behavior is the TED-advertised endpoint behavior (RFC 9603 §4.3.1).
 	// Zero means unknown; BehaviorOrDerived derives it from other fields.
 	Behavior uint16 `json:"behavior,omitempty"`
@@ -294,9 +297,18 @@ type SegmentSRv6 struct {
 	RemoteIfaceID *uint32 `json:"remoteIfaceId,omitempty"`
 }
 
-// SidString returns the SRv6 SID as a string.
+// SidString returns the SID, or SIDAbsentString if absent.
 func (seg SegmentSRv6) SidString() string {
+	if seg.SidAbsent {
+		return SIDAbsentString
+	}
+
 	return seg.Sid.String()
+}
+
+// NewSIDAbsentSegmentSRv6 creates an SRv6 segment with no SID (RFC 9603 §4.3.1, S flag).
+func NewSIDAbsentSegmentSRv6() SegmentSRv6 {
+	return SegmentSRv6{SidAbsent: true}
 }
 
 // Family reports the data plane this segment belongs to.
@@ -391,9 +403,22 @@ type SegmentSRMPLS struct {
 	RemoteIfaceID *uint32 `json:"remoteIfaceId,omitempty"`
 }
 
-// SidString returns the SR-MPLS SID as a string.
+// SIDAbsentString is the string representation of an absent SID.
+const SIDAbsentString = "absent"
+
+// SidString returns the SID, or SIDAbsentString if absent.
 func (seg SegmentSRMPLS) SidString() string {
+	if seg.SidAbsent {
+		return SIDAbsentString
+	}
+
 	return strconv.FormatUint(uint64(seg.Sid), 10)
+}
+
+// NewSIDAbsentSegmentSRMPLS creates an SR-MPLS segment with no SID
+// (RFC 8664 §4.3.1, S flag).
+func NewSIDAbsentSegmentSRMPLS() SegmentSRMPLS {
+	return SegmentSRMPLS{SidAbsent: true}
 }
 
 // Family reports the data plane this segment belongs to.
@@ -413,7 +438,8 @@ func NewSegmentSRMPLS(sid uint32) SegmentSRMPLS {
 
 // Equal reports whether this SRv6 segment is equal to another.
 func (seg SegmentSRv6) Equal(other SegmentSRv6) bool {
-	return seg.Sid == other.Sid &&
+	return seg.SidAbsent == other.SidAbsent &&
+		seg.Sid == other.Sid &&
 		seg.LocalAddr == other.LocalAddr &&
 		seg.RemoteAddr == other.RemoteAddr &&
 		seg.USid == other.USid &&

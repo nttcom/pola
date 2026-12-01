@@ -1,0 +1,18 @@
+// Pola brand palette
+
+$pola-indigo: #03498d;
+$pola-indigo-light: #0456a6; // lighten($pola-indigo, 5%), used for primary actions and links
+$pola-sky: #81c0fc;
+$pola-bg: #f9f9f9;
+$pola-slate: #495057;
+// The previous site used #868e96 for muted text, which is only 3.2:1 on
+// $pola-bg. This is the closest shade that passes WCAG AA (5.5:1).
+$pola-muted: #5f676e;
+
+$primary: $pola-indigo-light;
+$secondary: $pola-slate;
+$light: $pola-bg;
+$dark: $pola-slate;
+
+// Pill-shaped large buttons, as on the previous home page.
+$btn-border-radius-lg: 2rem;

@@ -552,7 +552,7 @@ func TestSRv6EroSubobject_RoundTrip(t *testing.T) {
 			SubobjectType: pcep.SubobjectTypeEROSRv6,
 			NAIType:       pcep.NAITypeSRv6IPv6Node,
 			VFlag:         true, SFlag: true,
-			Segment: table.SegmentSRv6{LocalAddr: local},
+			Segment: table.SegmentSRv6{SidAbsent: true, LocalAddr: local},
 		},
 	}
 
@@ -2367,4 +2367,130 @@ func TestNewRSVPIPv4PrefixEroSubobject_Errors(t *testing.T) {
 			assert.Error(t, err)
 		})
 	}
+}
+
+func TestAssociationObject_FirstTLVInstanceIsProcessed(t *testing.T) {
+	t.Parallel()
+
+	first := pcep.NewExtendedAssociationID(1, netip.MustParseAddr("192.0.2.1"))
+	firstCPath := &pcep.SRPolicyCandidatePathIdentifier{Discriminator: 1}
+	assoc := &pcep.AssociationObject{TLVs: []pcep.TLVInterface{
+		firstCPath,
+		first,
+		pcep.NewExtendedAssociationID(2, netip.MustParseAddr("192.0.2.2")),
+		&pcep.SRPolicyCandidatePathIdentifier{Discriminator: 2},
+	}}
+
+	assert.Same(t, first, assoc.ExtendedAssociationID())
+	assert.Same(t, firstCPath, assoc.CandidatePathIdentifier())
+
+	empty := &pcep.AssociationObject{}
+	assert.Nil(t, empty.ExtendedAssociationID())
+	assert.Nil(t, empty.CandidatePathIdentifier())
+}
+
+func TestSrpObject_PathSetupType(t *testing.T) {
+	t.Parallel()
+
+	pst, ok := (&pcep.SrpObject{}).PathSetupType()
+	assert.False(t, ok)
+	assert.Equal(t, pcep.PathSetupTypeRSVPTE, pst, "an absent TLV means RSVP-TE (RFC 8408 §3)")
+
+	srp := &pcep.SrpObject{TLVs: []pcep.TLVInterface{&pcep.PathSetupType{PathSetupType: pcep.PathSetupTypeSRv6TE}}}
+	pst, ok = srp.PathSetupType()
+	assert.True(t, ok)
+	assert.Equal(t, pcep.PathSetupTypeSRv6TE, pst)
+}
+
+// RFC 9603 §4.3.1: S=1 omits the SID, requires the NAI (F=0), and the T flag
+// MUST NOT be set.
+func TestNewSRv6EroSubobject_SIDAbsent(t *testing.T) {
+	t.Parallel()
+
+	local := netip.MustParseAddr(testIPv6Addr1)
+	remote := netip.MustParseAddr(testIPv6Addr2)
+
+	t.Run("node NAI", func(t *testing.T) {
+		t.Parallel()
+
+		seg := table.NewSIDAbsentSegmentSRv6()
+		seg.LocalAddr = local
+
+		subo, err := pcep.NewSRv6EroSubobject(seg)
+		require.NoError(t, err)
+		assert.True(t, subo.SFlag)
+		assert.False(t, subo.FFlag)
+		assert.False(t, subo.TFlag)
+		assert.Equal(t, pcep.NAITypeSRv6IPv6Node, subo.NAIType)
+		// Type/Length/Flags + Reserved/Behavior + NAI, with no SID.
+		assert.Equal(t, uint8(8+16), subo.Length)
+
+		raw, err := subo.Serialize()
+		require.NoError(t, err)
+		require.Len(t, raw, 24)
+		assert.Equal(t, uint8(0x01), raw[3]&0x0f, "only the S flag is set")
+		assert.Equal(t, local.AsSlice(), raw[8:24])
+
+		var decoded pcep.SRv6EroSubobject
+		require.NoError(t, decoded.DecodeFromBytes(raw))
+
+		want := seg
+		want.Behavior = table.BehaviorEND
+		assert.Equal(t, want, decoded.Segment)
+	})
+
+	t.Run("adjacency NAI", func(t *testing.T) {
+		t.Parallel()
+
+		seg := table.NewSIDAbsentSegmentSRv6()
+		seg.LocalAddr, seg.RemoteAddr = local, remote
+
+		subo, err := pcep.NewSRv6EroSubobject(seg)
+		require.NoError(t, err)
+		assert.Equal(t, pcep.NAITypeSRv6IPv6AdjacencyGlobal, subo.NAIType)
+		assert.Equal(t, uint8(8+32), subo.Length)
+	})
+
+	t.Run("no NAI", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := pcep.NewSRv6EroSubobject(table.NewSIDAbsentSegmentSRv6())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "both SID and NAI are absent")
+	})
+
+	t.Run("SID structure is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		seg := table.NewSIDAbsentSegmentSRv6()
+		seg.LocalAddr = local
+		seg.Structure = &table.SIDStructure{LocalBlock: 32, LocalNode: 16}
+
+		_, err := pcep.NewSRv6EroSubobject(seg)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "SID Structure requires a SID")
+	})
+
+	t.Run("SID together with SidAbsent is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		seg := table.SegmentSRv6{SidAbsent: true, Sid: table.SRv6SID(netip.MustParseAddr("fc00:0:1::")), LocalAddr: local}
+
+		_, err := pcep.NewSRv6EroSubobject(seg)
+		require.Error(t, err)
+	})
+}
+
+// The T flag MUST be ignored when S is set (RFC 9603 §4.3.1).
+func TestSRv6EroSubobject_DecodeFromBytes_IgnoresTFlagWhenSIDAbsent(t *testing.T) {
+	t.Parallel()
+
+	local := netip.MustParseAddr(testIPv6Addr1)
+	raw := append([]uint8{0x28, 24, 0x20, 0x05, 0x00, 0x00, 0x00, 0x01}, local.AsSlice()...) // NT=2, T=1, S=1
+
+	var o pcep.SRv6EroSubobject
+	require.NoError(t, o.DecodeFromBytes(raw))
+	assert.True(t, o.Segment.SidAbsent)
+	assert.Nil(t, o.Segment.Structure)
+	assert.Equal(t, local, o.Segment.LocalAddr)
 }

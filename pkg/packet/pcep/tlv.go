@@ -234,6 +234,7 @@ const (
 	TLVSRPolicyCPathIDValueLength           uint16 = 28
 	TLVSRPolicyCPathPreferenceValueLength   uint16 = 4
 	TLVColorValueLength                     uint16 = 4
+	TLVSRPolicyCapabilityValueLength        uint16 = 4
 )
 
 // Juniper vendor-specific TLV type codes.
@@ -276,6 +277,7 @@ var tlvMap = map[TLVType]func() TLVInterface{
 	TLVSRPolicyCPathID:         func() TLVInterface { return &SRPolicyCandidatePathIdentifier{} },
 	TLVSRPolicyCPathPreference: func() TLVInterface { return &SRPolicyCandidatePathPreference{} },
 	TLVColor:                   func() TLVInterface { return &Color{} },
+	TLVSRPolicyCapability:      func() TLVInterface { return &SRPolicyCapability{} },
 
 	// Juniper vendor-specific Association TLVs.
 	TLVExtendedAssociationIDIPv4Juniper: func() TLVInterface { return &ExtendedAssociationIDIPv4Juniper{} },
@@ -1949,6 +1951,70 @@ func (tlv *Color) Type() TLVType {
 func (tlv *Color) Len() int {
 	return int(TLVValueOffset + TLVColorValueLength)
 }
+
+// SRPolicyCapability represents the SRPOLICY-CAPABILITY TLV (RFC 9862 §5.1).
+type SRPolicyCapability struct {
+	ComputationPriority     bool // P-flag
+	ExplicitNullLabelPolicy bool // E-flag
+	Invalidation            bool // I-flag
+	StatelessOperation      bool // L-flag
+}
+
+// SRPOLICY-CAPABILITY flag masks. Bit positions follow RFC 9862 §6.7.
+const (
+	SRPolicyCapabilityComputationPriorityBit     uint32 = 1 << 0 // bit 31, P
+	SRPolicyCapabilityExplicitNullLabelPolicyBit uint32 = 1 << 1 // bit 30, E
+	SRPolicyCapabilityInvalidationBit            uint32 = 1 << 2 // bit 29, I
+	SRPolicyCapabilityStatelessOperationBit      uint32 = 1 << 4 // bit 27, L
+)
+
+// DecodeFromBytes implements TLVInterface. Unassigned bits are ignored (RFC 9862 §5.1).
+func (tlv *SRPolicyCapability) DecodeFromBytes(data []byte) error {
+	valueLen, err := decodeTLVLength(data, false)
+	if err != nil {
+		return fmt.Errorf("SRPolicyCapability: %w", err)
+	}
+
+	if valueLen != int(TLVSRPolicyCapabilityValueLength) {
+		return fmt.Errorf("SRPolicyCapability: invalid value length %d", valueLen)
+	}
+
+	flags := binary.BigEndian.Uint32(data[TLVValueOffset : TLVValueOffset+valueLen])
+	tlv.ComputationPriority = flags&SRPolicyCapabilityComputationPriorityBit != 0
+	tlv.ExplicitNullLabelPolicy = flags&SRPolicyCapabilityExplicitNullLabelPolicyBit != 0
+	tlv.Invalidation = flags&SRPolicyCapabilityInvalidationBit != 0
+	tlv.StatelessOperation = flags&SRPolicyCapabilityStatelessOperationBit != 0
+
+	return nil
+}
+
+// Serialize implements TLVInterface. Unassigned bits are sent as 0 (RFC 9862 §5.1).
+func (tlv *SRPolicyCapability) Serialize() ([]byte, error) {
+	var flags uint32
+
+	flags = SetBit(flags, SRPolicyCapabilityComputationPriorityBit, tlv.ComputationPriority)
+	flags = SetBit(flags, SRPolicyCapabilityExplicitNullLabelPolicyBit, tlv.ExplicitNullLabelPolicy)
+	flags = SetBit(flags, SRPolicyCapabilityInvalidationBit, tlv.Invalidation)
+	flags = SetBit(flags, SRPolicyCapabilityStatelessOperationBit, tlv.StatelessOperation)
+
+	return AppendByteSlices(
+		Uint16ToByteSlice(tlv.Type()),
+		Uint16ToByteSlice(TLVSRPolicyCapabilityValueLength),
+		Uint32ToByteSlice(flags),
+	), nil
+}
+
+// Type implements TLVInterface.
+func (tlv *SRPolicyCapability) Type() TLVType {
+	return TLVSRPolicyCapability
+}
+
+// Len implements TLVInterface.
+func (tlv *SRPolicyCapability) Len() int {
+	return int(TLVValueOffset + TLVSRPolicyCapabilityValueLength)
+}
+
+func (tlv *SRPolicyCapability) isCapability() {}
 
 // UnknownTLV holds a TLV without a typed implementation, preserving its type
 // and raw value for logging and unchanged re-serialization.

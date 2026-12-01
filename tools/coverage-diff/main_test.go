@@ -8,7 +8,10 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -670,4 +673,294 @@ func equalStrings(a, b []string) bool {
 	}
 
 	return true
+}
+
+func TestNewPathStripsTrailingTab(t *testing.T) {
+	t.Parallel()
+
+	if got := newPath("+++ b/dir/a.go\t2024-01-01", keepAll); got != "dir/a.go" {
+		t.Errorf("newPath() = %q, want %q", got, "dir/a.go")
+	}
+}
+
+func TestAddHunkIgnoresUnparsableHeaders(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]string{
+		"no match":         "@@ -1 +x @@",
+		"start overflow":   "@@ -1 +99999999999999999999 @@",
+		"count overflow":   "@@ -1 +1,99999999999999999999 @@",
+		"not a hunk start": "@@@ nonsense",
+	}
+
+	for name, header := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			out := changedLines{}
+			addHunk(out, "a.go", header)
+
+			if len(out) != 0 {
+				t.Errorf("addHunk(%q) marked %v, want nothing", header, out)
+			}
+		})
+	}
+}
+
+func TestParseHunksRejectsOversizedLine(t *testing.T) {
+	t.Parallel()
+
+	diff := "diff --git a/a.go b/a.go\n+" + strings.Repeat("x", maxLine+1) + "\n"
+	if _, err := parseHunks(strings.NewReader(diff), keepAll); err == nil {
+		t.Fatal("parseHunks() error = nil, want error for a line exceeding the scanner limit")
+	}
+}
+
+func TestParseProfileErrors(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]string{
+		"duplicate mode header": "mode: set\nmode: set\n",
+		"unsupported mode":      "mode: bogus\n",
+		"block before mode":     module + "/a.go:1.1,2.2 1 1\n",
+		"malformed block":       "mode: set\nnot a block\n",
+		"oversized line":        "mode: set\n" + strings.Repeat("x", maxLine+1) + "\n",
+	}
+
+	for name, profile := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			if _, err := parseProfile(strings.NewReader(profile), module, changedLines{}); err == nil {
+				t.Fatalf("parseProfile() error = nil, want error for %s", name)
+			}
+		})
+	}
+}
+
+func TestPosOfRejectsMalformedPositions(t *testing.T) {
+	t.Parallel()
+
+	for _, pos := range []string{"12", "x.1", "0.1", "1.x", "1.0"} {
+		if _, _, ok := posOf(pos); ok {
+			t.Errorf("posOf(%q) ok = true, want false", pos)
+		}
+	}
+
+	if line, col, ok := posOf("3.7"); !ok || line != 3 || col != 7 {
+		t.Errorf("posOf(\"3.7\") = %d, %d, %v", line, col, ok)
+	}
+}
+
+// Lines beyond the current file are counted as code when a profile block
+// outlives its source file.
+//
+//nolint:paralleltest // t.Chdir cannot be used with parallel tests.
+func TestHasStatementCountsLinesBeyondEndOfFile(t *testing.T) {
+	withSourceFile(t, "package p\n")
+
+	profile := "mode: set\n" + module + "/a.go:1.1,50.2 1 1\n"
+	changed := changedLines{"a.go": {40: true}}
+
+	res, err := parseProfile(strings.NewReader(profile), module, changed)
+	if err != nil {
+		t.Fatalf("parseProfile() error = %v", err)
+	}
+
+	if res.total != 1 || res.covered != 1 {
+		t.Errorf("total/covered = %d/%d, want 1/1", res.total, res.covered)
+	}
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
+
+func TestReportWriteError(t *testing.T) {
+	t.Parallel()
+
+	if err := report(&result{}, -1, "abc", failingWriter{}); err == nil {
+		t.Fatal("report() error = nil, want the write error")
+	}
+}
+
+// gitRepo creates a repository with a feature branch one commit ahead of main
+// and changes the working directory to it.
+func gitRepo(t *testing.T) {
+	t.Helper()
+
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, "gitconfig"))
+	t.Setenv("GIT_CONFIG_SYSTEM", filepath.Join(dir, "gitconfig"))
+
+	runGit := func(args ...string) { t.Helper(); mustGit(t, args...) }
+	writeFile := func(name, content string) {
+		t.Helper()
+
+		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	runGit("init", "-q", "-b", "main")
+	runGit("config", "user.email", "t@example.com")
+	runGit("config", "user.name", "t")
+	runGit("config", "commit.gpgsign", "false")
+	writeFile("go.mod", "module example.com/m\n\ngo 1.21\n")
+	writeFile("a.go", "package m\n\nfunc A() int {\n\treturn 1\n}\n")
+	runGit("add", ".")
+	runGit("commit", "-q", "-m", "base")
+	runGit("checkout", "-q", "-b", "feature")
+	writeFile("a.go", "package m\n\nfunc A() int {\n\treturn 1\n}\n\nfunc B() int {\n\treturn 2\n}\n")
+	runGit("commit", "-q", "-am", "add B")
+}
+
+func writeProfile(t *testing.T, count int) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "coverage.out")
+	profile := fmt.Sprintf("mode: set\nexample.com/m/a.go:7.17,9.2 1 %d\n", count)
+
+	if err := os.WriteFile(path, []byte(profile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	return path
+}
+
+func mustGit(t *testing.T, args ...string) {
+	t.Helper()
+
+	if out, err := exec.CommandContext(t.Context(), "git", args...).CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+//nolint:paralleltest // t.Chdir cannot be used with parallel tests.
+func TestRun(t *testing.T) {
+	gitRepo(t)
+
+	t.Run("covered change", func(t *testing.T) {
+		var out bytes.Buffer
+
+		cfg := config{base: "main", profile: writeProfile(t, 1), min: 90, paths: []string{"."}}
+		if err := run(t.Context(), cfg, &out); err != nil {
+			t.Fatalf("run() error = %v", err)
+		}
+
+		if !strings.Contains(out.String(), "diff coverage: 100.0%") {
+			t.Errorf("unexpected report:\n%s", out.String())
+		}
+	})
+
+	t.Run("uncovered change below threshold", func(t *testing.T) {
+		cfg := config{base: "main", profile: writeProfile(t, 0), min: 90, paths: []string{"."}}
+		if err := run(t.Context(), cfg, io.Discard); !errors.Is(err, errBelowThreshold) {
+			t.Fatalf("run() error = %v, want errBelowThreshold", err)
+		}
+	})
+
+	badProfile := filepath.Join(t.TempDir(), "bad.out")
+	if err := os.WriteFile(badProfile, []byte("garbage\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	failures := []struct {
+		name    string
+		cfg     func() config
+		path    string
+		wantErr string
+	}{
+		{"unknown base", func() config {
+			return config{base: "no-such-ref", profile: writeProfile(t, 1), paths: []string{"."}}
+		}, "", "no merge base"},
+		{"git diff failure", func() config {
+			return config{base: "main", profile: writeProfile(t, 1), paths: []string{":(bogus-magic)a.go"}}
+		}, "", "git diff"},
+		{"go toolchain unavailable", func() config {
+			return config{base: "main", profile: writeProfile(t, 1), paths: []string{"."}}
+		}, t.TempDir(), "resolving module path"},
+		{"missing profile", func() config {
+			return config{base: "main", profile: filepath.Join(t.TempDir(), "absent.out"), paths: []string{"."}}
+		}, "", "open coverage profile"},
+		{"malformed profile", func() config {
+			return config{base: "main", profile: badProfile, paths: []string{"."}}
+		}, "", "parsing"},
+	}
+
+	for _, tt := range failures {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.path != "" {
+				t.Setenv("PATH", tt.path)
+			}
+
+			if err := run(t.Context(), tt.cfg(), io.Discard); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("run() error = %v, want it to contain %q", err, tt.wantErr)
+			}
+		})
+	}
+
+	// Keep last because it leaves an unreadable commit in the repository.
+	t.Run("unparsable diff", func(t *testing.T) {
+		// Exceeding the scanner limit makes the diff unparsable.
+		if err := os.WriteFile("big.go", []byte("package m\n\n//"+strings.Repeat("x", maxLine+1)+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		mustGit(t, "add", "big.go")
+		mustGit(t, "commit", "-q", "-m", "big")
+
+		cfg := config{base: "main", profile: writeProfile(t, 1), paths: []string{"."}}
+		if err := run(t.Context(), cfg, io.Discard); err == nil || !strings.Contains(err.Error(), "parsing diff") {
+			t.Fatalf("run() error = %v, want a diff parse error", err)
+		}
+	})
+}
+
+//nolint:paralleltest // t.Chdir cannot be used with parallel tests.
+func TestRealMainExitCodes(t *testing.T) {
+	gitRepo(t)
+
+	// Suppress realMain's output during the test.
+	devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	origStdout := os.Stdout
+	os.Stdout = devNull
+
+	t.Cleanup(func() {
+		os.Stdout = origStdout
+
+		if err := devNull.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	tests := map[string]struct {
+		cfg  config
+		want int
+	}{
+		"success":         {config{base: "main", profile: writeProfile(t, 1), min: 90, paths: []string{"."}}, 0},
+		"below threshold": {config{base: "main", profile: writeProfile(t, 0), min: 90, paths: []string{"."}}, 1},
+		"operational":     {config{base: "no-such-ref", profile: writeProfile(t, 1), paths: []string{"."}}, 2},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			if got := realMain(tt.cfg); got != tt.want {
+				t.Errorf("realMain() = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestGoModuleWithoutGoToolchain(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+
+	if _, err := goModule(t.Context()); err == nil {
+		t.Fatal("goModule() error = nil, want an error when go cannot be run")
+	}
 }

@@ -2212,3 +2212,63 @@ func TestSRv6PCECapability_UnsupportedMSDType(t *testing.T) {
 		})
 	}
 }
+
+func TestSRPolicyCapability_WireFormat(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		tlv   *pcep.SRPolicyCapability
+		bytes []byte
+	}{
+		// RFC 9862 §5.1: type 71, length 4, no flags set.
+		"NoFlags": {&pcep.SRPolicyCapability{}, []byte{0x00, 0x47, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00}},
+		// RFC 9862 §6.7: P=bit 31, E=bit 30, I=bit 29, L=bit 27.
+		"AllFlags": {
+			&pcep.SRPolicyCapability{ComputationPriority: true, ExplicitNullLabelPolicy: true, Invalidation: true, StatelessOperation: true},
+			[]byte{0x00, 0x47, 0x00, 0x04, 0x00, 0x00, 0x00, 0x17},
+		},
+		"LFlagOnly": {&pcep.SRPolicyCapability{StatelessOperation: true}, []byte{0x00, 0x47, 0x00, 0x04, 0x00, 0x00, 0x00, 0x10}},
+	}
+
+	for name, tt := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := tt.tlv.Serialize()
+			require.NoError(t, err)
+			assert.Equal(t, tt.bytes, got)
+			assert.Equal(t, len(tt.bytes), tt.tlv.Len())
+
+			decoded := &pcep.SRPolicyCapability{}
+			require.NoError(t, decoded.DecodeFromBytes(tt.bytes))
+			assert.Equal(t, tt.tlv, decoded)
+		})
+	}
+}
+
+func TestSRPolicyCapability_DecodeFromBytes(t *testing.T) {
+	t.Parallel()
+
+	t.Run("UnassignedBitsIgnored", func(t *testing.T) {
+		t.Parallel()
+
+		// Bit 28 and bits 0-26 are unassigned and MUST be ignored on receipt (RFC 9862 §5.1).
+		decoded := &pcep.SRPolicyCapability{}
+		require.NoError(t, decoded.DecodeFromBytes([]byte{0x00, 0x47, 0x00, 0x04, 0xff, 0xff, 0xff, 0xf8}))
+		assert.Equal(t, &pcep.SRPolicyCapability{StatelessOperation: true}, decoded)
+	})
+
+	t.Run("InvalidLength", func(t *testing.T) {
+		t.Parallel()
+
+		decoded := &pcep.SRPolicyCapability{}
+		assert.Error(t, decoded.DecodeFromBytes([]byte{0x00, 0x47, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00}))
+	})
+
+	t.Run("WellFormedButWrongValueLength", func(t *testing.T) {
+		t.Parallel()
+
+		decoded := &pcep.SRPolicyCapability{}
+		assert.ErrorContains(t, decoded.DecodeFromBytes([]byte{0x00, 0x47, 0x00, 0x02, 0x00, 0x00}), "invalid value length")
+	})
+}

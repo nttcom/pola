@@ -10,9 +10,12 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 
 COPY . .
 
+# Version reported by --version; release images use the tag without "v".
+ARG VERSION=dev
+
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    go install ./cmd/...
+    go install -ldflags "-X github.com/nttcom/pola/internal/version.version=${VERSION}" ./cmd/...
 
 # ---- runtime stage ----
 FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
