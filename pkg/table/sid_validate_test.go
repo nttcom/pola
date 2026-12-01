@@ -1223,6 +1223,51 @@ func TestValidateExplicitPath_SIDAbsent(t *testing.T) {
 	})
 }
 
+func TestValidateExplicitPath_SIDAbsentNAIKeys(t *testing.T) {
+	t.Parallel()
+
+	ifaceB, ifaceC := uint32(7), uint32(8)
+	wrongB, wrongC := uint32(97), uint32(98)
+	nodeA := &table.LsNode{RouterID: testRouterIDA, Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.10/32")}}}
+	nodeB := &table.LsNode{RouterID: testRouterIDB, Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.11/32")}}}
+	nodeC := &table.LsNode{RouterID: testRouterIDC}
+	nodeB.Links = []*table.LsLink{{
+		Local:  table.LinkEndpoint{Node: nodeB, IPv4: netip.MustParseAddr("10.2.0.1"), InterfaceID: &ifaceB},
+		Remote: table.LinkEndpoint{Node: nodeC, IPv4: netip.MustParseAddr("10.2.0.2"), InterfaceID: &ifaceC},
+	}}
+	ted := newTestTED(nodeA, nodeB, nodeC)
+
+	withIfaces := func(seg table.SegmentSRMPLS, l, r *uint32) table.SegmentSRMPLS {
+		seg.LocalIfaceID, seg.RemoteIfaceID = l, r
+		return seg
+	}
+
+	tests := []struct {
+		name    string
+		seg     table.Segment
+		wantErr bool
+	}{
+		{name: "IPv4 adjacency ignores mismatched interface IDs", seg: withIfaces(sidAbsentAdj("10.2.0.1", "10.2.0.2"), &wrongB, &wrongC)},
+		{name: "IPv4 adjacency with nonexistent addresses is not matched by interface IDs", seg: withIfaces(sidAbsentAdj("10.9.0.1", "10.9.0.2"), &ifaceB, &ifaceC), wantErr: true},
+		{name: "IPv4-mapped node NAI", seg: sidAbsentNode("::ffff:10.0.0.11")},
+		{name: "IPv4-mapped adjacency NAI", seg: sidAbsentAdj("::ffff:10.2.0.1", "::ffff:10.2.0.2")},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := table.ValidateExplicitPath(ted, testRouterIDB, []table.Segment{tt.seg})
+			if tt.wantErr {
+				require.Error(t, err)
+				return
+			}
+
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestValidateExplicitPath_SIDAbsentEdgeCases(t *testing.T) {
 	t.Parallel()
 

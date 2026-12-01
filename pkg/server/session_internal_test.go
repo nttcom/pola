@@ -6008,6 +6008,55 @@ func TestValidateSegmentListForPeer(t *testing.T) {
 	}
 }
 
+func TestValidateSegmentListForPeer_SIDAbsentRequiresNAI(t *testing.T) {
+	t.Parallel()
+
+	mplsAbsent := table.NewSIDAbsentSegmentSRMPLS()
+	mplsAbsent.LocalAddr = netip.MustParseAddr("10.0.0.1")
+	srv6Absent := table.NewSIDAbsentSegmentSRv6()
+	srv6Absent.LocalAddr = netip.MustParseAddr("2001:db8::1")
+
+	pstCap := func(pst pcep.Pst, sub pcep.TLVInterface) []pcep.CapabilityInterface {
+		return []pcep.CapabilityInterface{&pcep.PathSetupTypeCapability{
+			PathSetupTypes: pcep.Psts{pst},
+			SubTLVs:        []pcep.TLVInterface{sub},
+		}}
+	}
+
+	cases := map[string]struct {
+		caps    []pcep.CapabilityInterface
+		segs    []table.Segment
+		wantErr bool
+	}{
+		"SRMPLSNAISupported":    {pstCap(pcep.PathSetupTypeSRTE, pcep.NewSRPCECapability(true, true, 0)), []table.Segment{mplsAbsent}, false},
+		"SRMPLSNAIUnsupported":  {pstCap(pcep.PathSetupTypeSRTE, pcep.NewSRPCECapability(true, false, 0)), []table.Segment{mplsAbsent}, true},
+		"SRv6NAISupported":      {pstCap(pcep.PathSetupTypeSRv6TE, pcep.NewSRv6PCECapability(true)), []table.Segment{srv6Absent}, false},
+		"SRv6NAIUnsupported":    {pstCap(pcep.PathSetupTypeSRv6TE, pcep.NewSRv6PCECapability(false)), []table.Segment{srv6Absent}, true},
+		"NoSubTLV":              {[]pcep.CapabilityInterface{&pcep.PathSetupTypeCapability{PathSetupTypes: pcep.Psts{pcep.PathSetupTypeSRTE}}}, []table.Segment{mplsAbsent}, true},
+		"LegacyTopLevelSupport": {[]pcep.CapabilityInterface{pcep.NewSRPCECapability(true, true, 0)}, []table.Segment{mplsAbsent}, false},
+		"SIDPresentNeedsNoNAI":  {pstCap(pcep.PathSetupTypeSRTE, pcep.NewSRPCECapability(true, false, 0)), []table.Segment{table.NewSegmentSRMPLS(16001)}, false},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			server, _ := newTCPConnPair(t)
+
+			ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), server, logger.NewNop(), nil, 0)
+			ss.commitPeerOpen(OpenParams{SessionID: 1, Keepalive: 30, DeadTimer: 120}, pcep.RFCCompliant, tc.caps)
+
+			err := ss.validateSegmentListForPeer(tc.segs)
+			if tc.wantErr {
+				require.ErrorContains(t, err, "NAI resolution")
+				return
+			}
+
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestPeerMaxSIDs_PSTNotInPathSetupTypeListIsUnbounded(t *testing.T) {
 	t.Parallel()
 

@@ -171,11 +171,18 @@ type segmentNAI struct {
 }
 
 func (n segmentNAI) adjKey() adjNAIKey {
-	if n.localIface != nil && n.remoteIface != nil {
+	if n.isLinkLocalAdj() {
 		return adjNAIKey{byIfaceID: true, localIface: *n.localIface, remoteIface: *n.remoteIface}
 	}
 
 	return adjNAIKey{local: n.local, remote: n.remote}
+}
+
+// isLinkLocalAdj matches the wire encoding, which carries interface IDs only for link-local IPv6.
+func (n segmentNAI) isLinkLocalAdj() bool {
+	return n.local.Is6() && n.remote.Is6() &&
+		n.local.IsLinkLocalUnicast() && n.remote.IsLinkLocalUnicast() &&
+		n.localIface != nil && n.remoteIface != nil
 }
 
 func (n segmentNAI) String() string {
@@ -183,7 +190,7 @@ func (n segmentNAI) String() string {
 		return n.local.String()
 	}
 
-	if n.localIface != nil && n.remoteIface != nil {
+	if n.isLinkLocalAdj() {
 		return fmt.Sprintf("%s(%d)->%s(%d)", n.local, *n.localIface, n.remote, *n.remoteIface)
 	}
 
@@ -194,7 +201,7 @@ func (n segmentNAI) String() string {
 func sidAbsentNAI(seg Segment) (segmentNAI, bool) {
 	switch s := seg.(type) {
 	case SegmentSRMPLS:
-		return segmentNAI{s.LocalAddr, s.RemoteAddr, s.LocalIfaceID, s.RemoteIfaceID}, s.SidAbsent
+		return segmentNAI{s.LocalAddr.Unmap(), s.RemoteAddr.Unmap(), s.LocalIfaceID, s.RemoteIfaceID}, s.SidAbsent
 	case SegmentSRv6:
 		return segmentNAI{s.LocalAddr, s.RemoteAddr, s.LocalIfaceID, s.RemoteIfaceID}, s.SidAbsent
 	default:

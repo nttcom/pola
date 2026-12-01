@@ -26,6 +26,20 @@
                 }
             ]
         },
+        "sidAbsent": {
+            "type": "boolean",
+            "description": "Omit the SID and let the PCC resolve it from the NAI (localAddr/remoteAddr)."
+        },
+        "behavior": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535,
+            "description": "SRv6 endpoint behavior."
+        },
+        "dataPlane": {
+            "enum": ["sr-mpls", "srv6"],
+            "description": "Data plane of a SID-absent segment."
+        },
         "localAddr": {
             "$ref": "#/$defs/ipAddr"
         },
@@ -50,9 +64,19 @@
             "description": "Remote interface ID for link-local IPv6 NAI scoping (RFC 8664/9603 §4.3.1)."
         }
     },
-    "required": [
-        "sid"
-    ],
+    "if": {
+        "not": {
+            "properties": { "sidAbsent": { "const": true } },
+            "required": ["sidAbsent"]
+        }
+    },
+    "then": {
+        "required": ["sid"]
+    },
+    "else": {
+        "required": ["localAddr", "dataPlane"],
+        "not": { "required": ["sid"] }
+    },
     "additionalProperties": false,
     "$defs": {
         "ipAddr": {

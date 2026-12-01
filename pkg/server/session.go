@@ -2201,6 +2201,43 @@ func peerMaxSIDs(caps []pcep.CapabilityInterface, pst pcep.Pst) (maxSIDs uint8, 
 	return 0, false
 }
 
+// peerSupportsNAI reports whether the peer supports NAI resolution for pst.
+func peerSupportsNAI(caps []pcep.CapabilityInterface, pst pcep.Pst) bool {
+	var depthCap sidDepthCapability
+
+	if pstCap := firstPathSetupTypeCapability(caps); pstCap != nil {
+		depthCap = firstSIDDepthCapability(pstCap.SubCapabilities(), pst)
+	} else {
+		depthCap = firstSIDDepthCapability(caps, pst)
+	}
+
+	switch c := depthCap.(type) {
+	case *pcep.SRPCECapability:
+		return c.IsNAISupported
+	case *pcep.SRv6PCECapability:
+		return c.IsNAISupported
+	}
+
+	return false
+}
+
+func hasSIDAbsentSegment(segmentList []table.Segment) bool {
+	for _, seg := range segmentList {
+		switch s := seg.(type) {
+		case table.SegmentSRMPLS:
+			if s.SidAbsent {
+				return true
+			}
+		case table.SegmentSRv6:
+			if s.SidAbsent {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
 func (ss *Session) validatePathSetupTypeForPeer(segmentList []table.Segment) error {
 	pst, ok := pcep.PathSetupTypeForSegments(segmentList)
 	if !ok {
@@ -2233,6 +2270,10 @@ func (ss *Session) validateSegmentListForPeer(segmentList []table.Segment) error
 	pst, ok := pcep.PathSetupTypeForSegments(segmentList)
 	if !ok {
 		return nil
+	}
+
+	if hasSIDAbsentSegment(segmentList) && !peerSupportsNAI(ss.ReceivedCapabilities(), pst) {
+		return fmt.Errorf("segment list has SID-absent segments, but the PCC did not advertise NAI resolution for %s", pst)
 	}
 
 	if maxSIDs, ok := peerMaxSIDs(ss.ReceivedCapabilities(), pst); ok && len(segmentList) > int(maxSIDs) {
