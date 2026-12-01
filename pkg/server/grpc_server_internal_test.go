@@ -1248,7 +1248,7 @@ func TestConvertSegment_SRMPLS_SidAbsent(t *testing.T) {
 
 	pbSeg := convertSegment(seg)
 	assert.True(t, pbSeg.GetSidAbsent())
-	assert.Empty(t, pbSeg.GetSid(), "a SID-absent segment must not report a SID")
+	assert.Equal(t, "0", pbSeg.GetSid(), "legacy v1 clients expect sid 0")
 
 	enriched, err := newEnrichedSegment(pbSeg, false)
 	require.NoError(t, err)
@@ -2116,6 +2116,17 @@ func TestNewEnrichedSegmentSRMPLS_SubobjectValidationErrors(t *testing.T) {
 
 func TestNewEnrichedSegment_SidAbsent(t *testing.T) {
 	t.Parallel()
+
+	t.Run("legacy SR-MPLS sid 0 without data plane", func(t *testing.T) {
+		t.Parallel()
+
+		seg, err := newEnrichedSegment(&pb.Segment{SidAbsent: true, Sid: "0", LocalAddr: testAddrA}, false)
+		require.NoError(t, err)
+
+		mplsSeg, ok := seg.(table.SegmentSRMPLS)
+		require.Truef(t, ok, "segment type: got %T, want table.SegmentSRMPLS", seg)
+		assert.True(t, mplsSeg.SidAbsent)
+	})
 
 	t.Run("SR-MPLS node NAI", func(t *testing.T) {
 		t.Parallel()

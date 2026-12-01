@@ -774,69 +774,102 @@ func metricTypeFromPB(metricType pb.MetricType) table.MetricType {
 }
 
 func segmentFromPB(s *pb.Segment) (table.Segment, error) {
-	var (
-		seg table.Segment
-		err error
-	)
-
-	if s.GetSidAbsent() {
-		switch s.GetDataPlane() {
-		case pb.DataPlane_DATA_PLANE_SR_MPLS:
-			seg = table.NewSIDAbsentSegmentSRMPLS()
-		case pb.DataPlane_DATA_PLANE_SRV6:
-			seg = table.NewSIDAbsentSegmentSRv6()
-		default:
-			return nil, fmt.Errorf("segment without a SID has unsupported data plane %s", s.GetDataPlane())
-		}
-	} else if seg, err = table.NewSegment(s.GetSid()); err != nil {
-		return nil, fmt.Errorf("parse segment SID %q: %w", s.GetSid(), err)
+	seg, err := parseSegmentSID(s)
+	if err != nil {
+		return nil, err
 	}
 
 	switch v := seg.(type) {
 	case table.SegmentSRv6:
-		v.LocalAddr, err = parseOptionalAddr("SRv6 local address", s.GetLocalAddr())
-		if err != nil {
-			return nil, err
-		}
-
-		v.RemoteAddr, err = parseOptionalAddr("SRv6 remote address", s.GetRemoteAddr())
-		if err != nil {
-			return nil, err
-		}
-
-		structure, err := table.ParseSIDStructure(s.GetSidStructure())
-		if err != nil {
-			return nil, fmt.Errorf("invalid SID structure for SID %q: %w", s.GetSid(), err)
-		}
-
-		v.Structure = structure
-
-		behavior, err := safecast.Uint16(s.GetBehavior(), "segment behavior")
-		if err != nil {
-			return nil, err
-		}
-
-		v.Behavior = behavior
-		v.LocalIfaceID, v.RemoteIfaceID = s.LocalIfaceId, s.RemoteIfaceId
-
-		return v, nil
+		return srv6SegmentFromPB(s, v)
 	case table.SegmentSRMPLS:
-		v.LocalAddr, err = parseOptionalAddr("SR-MPLS local address", s.GetLocalAddr())
-		if err != nil {
-			return nil, err
-		}
-
-		v.RemoteAddr, err = parseOptionalAddr("SR-MPLS remote address", s.GetRemoteAddr())
-		if err != nil {
-			return nil, err
-		}
-
-		v.LocalIfaceID, v.RemoteIfaceID = s.LocalIfaceId, s.RemoteIfaceId
-
-		return v, nil
+		return srMPLSSegmentFromPB(s, v)
 	default:
 		return nil, fmt.Errorf("unsupported segment type for SID %q", s.GetSid())
 	}
+}
+
+// parseSegmentSID builds a segment from its SID or, for SID-absent
+// segments, from its data plane.
+func parseSegmentSID(s *pb.Segment) (table.Segment, error) {
+	if !s.GetSidAbsent() {
+		seg, err := table.NewSegment(s.GetSid())
+		if err != nil {
+			return nil, fmt.Errorf("parse segment SID %q: %w", s.GetSid(), err)
+		}
+
+		return seg, nil
+	}
+
+	switch s.GetDataPlane() {
+	case pb.DataPlane_DATA_PLANE_SR_MPLS:
+		return table.NewSIDAbsentSegmentSRMPLS(), nil
+	case pb.DataPlane_DATA_PLANE_SRV6:
+		return table.NewSIDAbsentSegmentSRv6(), nil
+	case pb.DataPlane_DATA_PLANE_UNSPECIFIED:
+		// Older daemons send SR-MPLS SID-absent segments as sid "0" without data_plane.
+		legacy, parseErr := table.NewSegment(s.GetSid())
+		if _, ok := legacy.(table.SegmentSRMPLS); parseErr != nil || !ok {
+			return nil, unsupportedSIDAbsentDataPlane(s)
+		}
+
+		return table.NewSIDAbsentSegmentSRMPLS(), nil
+	default:
+		return nil, unsupportedSIDAbsentDataPlane(s)
+	}
+}
+
+func unsupportedSIDAbsentDataPlane(s *pb.Segment) error {
+	return fmt.Errorf("segment without a SID has unsupported data plane %s", s.GetDataPlane())
+}
+
+func srv6SegmentFromPB(s *pb.Segment, v table.SegmentSRv6) (table.Segment, error) {
+	var err error
+
+	v.LocalAddr, err = parseOptionalAddr("SRv6 local address", s.GetLocalAddr())
+	if err != nil {
+		return nil, err
+	}
+
+	v.RemoteAddr, err = parseOptionalAddr("SRv6 remote address", s.GetRemoteAddr())
+	if err != nil {
+		return nil, err
+	}
+
+	structure, err := table.ParseSIDStructure(s.GetSidStructure())
+	if err != nil {
+		return nil, fmt.Errorf("invalid SID structure for SID %q: %w", s.GetSid(), err)
+	}
+
+	v.Structure = structure
+
+	behavior, err := safecast.Uint16(s.GetBehavior(), "segment behavior")
+	if err != nil {
+		return nil, err
+	}
+
+	v.Behavior = behavior
+	v.LocalIfaceID, v.RemoteIfaceID = s.LocalIfaceId, s.RemoteIfaceId
+
+	return v, nil
+}
+
+func srMPLSSegmentFromPB(s *pb.Segment, v table.SegmentSRMPLS) (table.Segment, error) {
+	var err error
+
+	v.LocalAddr, err = parseOptionalAddr("SR-MPLS local address", s.GetLocalAddr())
+	if err != nil {
+		return nil, err
+	}
+
+	v.RemoteAddr, err = parseOptionalAddr("SR-MPLS remote address", s.GetRemoteAddr())
+	if err != nil {
+		return nil, err
+	}
+
+	v.LocalIfaceID, v.RemoteIfaceID = s.LocalIfaceId, s.RemoteIfaceId
+
+	return v, nil
 }
 
 // parseOptionalAddr parses an IP address, treating an empty string as unset.

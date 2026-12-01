@@ -33,6 +33,7 @@ The fields of `CreateSRPolicyRequest` correspond to the [policy file]({{< ref "/
 - `asn` is required with the router-ID form or a dynamic path, and must match the TED's AS number for a dynamic path. `endpoint_family` is valid only with the router-ID form.
 - `usidMode` in `polad.yaml` applies to SRv6 segments in explicit segment lists; see [SRv6]({{< ref "/docs/user/srv6#full-sid-and-usid" >}}).
 - LSP state is held in memory and is not persisted across `polad` restarts.
+- For v1 compatibility, SID-absent SR-MPLS segments use `sid` `"0"`. Requests with `sid_absent` and no `data_plane` are treated as SR-MPLS. This compatibility behavior will be removed in v2, which requires an empty `sid` and an explicit `data_plane`.
 
 ## Errors
 

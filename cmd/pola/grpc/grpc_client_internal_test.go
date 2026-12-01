@@ -246,6 +246,24 @@ func TestSegmentFromPB_SidAbsent(t *testing.T) {
 		_, err := segmentFromPB(&pb.Segment{LocalAddr: testIPv4Addr1, SidAbsent: true})
 		require.Error(t, err)
 	})
+
+	t.Run("legacy SR-MPLS without data plane", func(t *testing.T) {
+		t.Parallel()
+
+		seg, err := segmentFromPB(&pb.Segment{Sid: "0", LocalAddr: testIPv4Addr1, SidAbsent: true})
+		require.NoError(t, err)
+
+		mplsSeg, ok := seg.(table.SegmentSRMPLS)
+		require.Truef(t, ok, "segment type: got %T, want table.SegmentSRMPLS", seg)
+		assert.True(t, mplsSeg.SidAbsent)
+	})
+
+	t.Run("unknown data plane", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := segmentFromPB(&pb.Segment{LocalAddr: testIPv4Addr1, SidAbsent: true, DataPlane: pb.DataPlane(99)})
+		require.ErrorContains(t, err, "unsupported data plane")
+	})
 }
 
 func TestSegmentFromPB_SRv6(t *testing.T) {

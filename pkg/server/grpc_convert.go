@@ -469,7 +469,8 @@ func convertSegment(seg table.Segment) *pb.Segment {
 		}
 
 		if v.SidAbsent {
-			pbSeg.Sid = ""
+			// Legacy v1 clients parse SID before checking sid_absent.
+			pbSeg.Sid = "0"
 			pbSeg.SidAbsent = true
 		}
 

@@ -251,12 +251,18 @@ func newSegmentFromPB(segment *pb.Segment) (table.Segment, error) {
 	dataPlane := segment.GetDataPlane()
 
 	if segment.GetSidAbsent() {
-		if segment.GetSid() != "" {
+		if segment.GetLocalAddr() == "" {
+			return nil, errors.New("sidAbsent requires localAddr to identify the segment")
+		}
+
+		// Legacy v1 clients encode SID-absent SR-MPLS segments as sid "0".
+		legacyMPLS := segment.GetSid() == "0" && dataPlane != pb.DataPlane_DATA_PLANE_SRV6
+		if segment.GetSid() != "" && !legacyMPLS {
 			return nil, fmt.Errorf("sid %q must be empty when sidAbsent is set", segment.GetSid())
 		}
 
-		if segment.GetLocalAddr() == "" {
-			return nil, errors.New("sidAbsent requires localAddr to identify the segment")
+		if legacyMPLS && dataPlane == pb.DataPlane_DATA_PLANE_UNSPECIFIED {
+			dataPlane = pb.DataPlane_DATA_PLANE_SR_MPLS
 		}
 
 		switch dataPlane {
