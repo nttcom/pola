@@ -18,8 +18,8 @@ description: A multi-vendor stateful PCE for SR-MPLS and SRv6, with a PCEP libra
 {{% blocks/feature icon="fa-route" title="Explicit and dynamic paths" %}}
 Provision explicit segment lists, or compute paths dynamically using CSPF with BGP-LS information.
 {{% /blocks/feature %}}
-{{% blocks/feature icon="fa-file" title="Standards-based" %}}
-Standards-based implementation with multi-vendor interoperability.
+{{% blocks/feature icon="fa-network-wired" title="Multi-vendor interoperability" %}}
+Interoperable with routers from multiple vendors. See [examples](https://github.com/nttcom/pola/tree/main/examples/containerlab).
 {{% /blocks/feature %}}
 {{% blocks/feature icon="fa-code" title="Programmable" %}}
 Build your own controller using the gRPC API, or reuse the PCEP library in Go.
