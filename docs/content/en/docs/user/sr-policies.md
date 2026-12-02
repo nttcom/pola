@@ -36,7 +36,7 @@ srPolicy:
 | `srPolicy.headendRouterID`, `srPolicy.endpointRouterID`, `srPolicy.endpointFamily` | Conditional | Router-ID endpoint form. |
 | `srPolicy.name` | Required for delete | Symbolic name (SYMBOLIC-PATH-NAME) sent in PCInitiate and PCUpd. Optional for add; an empty name is sent as an empty TLV. Not used to identify the LSP. |
 | `srPolicy.color` | Yes | Non-zero. |
-| `srPolicy.candidatePath.preference` | No | `0` or omitted means `100`. |
+| `srPolicy.candidatePath.preference` | No | Defaults to `100` when omitted (RFC 9256 §2.7). |
 | `srPolicy.candidatePath.explicit` | One of the two | A segment list you define. See [Explicit Paths]({{< ref "/docs/user/explicit-paths" >}}). |
 | `srPolicy.candidatePath.dynamic` | One of the two | A path computed by Pola. See [Dynamic Paths]({{< ref "/docs/user/dynamic-paths" >}}). |
 

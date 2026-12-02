@@ -29,7 +29,6 @@ The fields of `CreateSRPolicyRequest` correspond to the [policy file]({{< ref "/
 - Both require the session to be `up` with LSP-DB synchronization finished.
 - An LSP matches by session, color, and endpoint. `policy_name` is not compared; it is used only as the symbolic name in the PCEP message. If multiple LSPs match, the selection is unspecified.
 - `CreateSRPolicy` resolves and validates the request against the current TED before looking up the session, so TED errors are reported before `PCEP_SESSION_NOT_FOUND`.
-- `preference` `0` means `100`.
 - `asn` is required with the router-ID form or a dynamic path, and must match the TED's AS number for a dynamic path. `endpoint_family` is valid only with the router-ID form.
 - `usidMode` in `polad.yaml` applies to SRv6 segments in explicit segment lists; see [SRv6]({{< ref "/docs/user/srv6#full-sid-and-usid" >}}).
 - LSP state is held in memory and is not persisted across `polad` restarts.

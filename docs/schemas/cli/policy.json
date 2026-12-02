@@ -41,7 +41,7 @@
                     "type": "object",
                     "properties": {
                         "preference": {
-                            "description": "Candidate path preference. 0 or omitted means 100.",
+                            "description": "Defaults to 100 when omitted.",
                             "type": "integer",
                             "minimum": 0,
                             "maximum": 4294967295

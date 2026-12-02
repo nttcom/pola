@@ -18,6 +18,7 @@ import (
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	yaml "gopkg.in/yaml.v2"
 
 	pb "github.com/nttcom/pola/api/pola/v1"
@@ -326,7 +327,7 @@ func TestBuildCreateSRPolicyRequest(t *testing.T) {
 			Color:           100,
 			Name:            testPolicyName,
 			CandidatePath: candidatePath{
-				Preference: 200,
+				Preference: proto.Uint32(200),
 				Explicit: &explicitPath{SegmentList: []segment{
 					{SID: "16003", LocalAddr: testPeerAddr1, RemoteAddr: testPeerAddr2, SIDStructure: "32,16,0,80"},
 				}},
@@ -343,7 +344,7 @@ func TestBuildCreateSRPolicyRequest(t *testing.T) {
 			Color:      100,
 			PolicyName: testPolicyName,
 			CandidatePath: &pb.CandidatePath{
-				Preference: 200,
+				Preference: proto.Uint32(200),
 				Path: &pb.CandidatePath_Explicit{Explicit: &pb.ExplicitPath{
 					SegmentList: []*pb.Segment{{Sid: "16003", LocalAddr: testPeerAddr1, RemoteAddr: testPeerAddr2, SidStructure: "32,16,0,80"}},
 				}},
@@ -676,6 +677,30 @@ func TestToPBSegment(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "dataPlane")
 	})
+}
+
+func TestCandidatePathPreferencePresence(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		yaml string
+		want *uint32
+	}{
+		"omitted":   {yaml: "explicit:\n  segmentList:\n    - sid: \"16003\"\n", want: nil},
+		"explicit0": {yaml: "preference: 0\nexplicit:\n  segmentList:\n    - sid: \"16003\"\n", want: proto.Uint32(0)},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var cp candidatePath
+			require.NoError(t, yaml.Unmarshal([]byte(tt.yaml), &cp))
+
+			got, err := buildPBCandidatePath(cp)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got.Preference)
+		})
+	}
 }
 
 func TestSegmentYAMLKeys(t *testing.T) {

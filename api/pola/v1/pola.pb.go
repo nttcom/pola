@@ -799,9 +799,8 @@ func (x *ExplicitPath) GetSegmentList() []*Segment {
 
 type CandidatePath struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Zero means "not set" in proto3 and is normalized server-side to
-	// table.DefaultPreference (100) (RFC 9256 §2.7).
-	Preference uint32 `protobuf:"varint,1,opt,name=preference,proto3" json:"preference,omitempty"`
+	// Unset means table.DefaultPreference (100) (RFC 9256 §2.7).
+	Preference *uint32 `protobuf:"varint,1,opt,name=preference,proto3,oneof" json:"preference,omitempty"`
 	// Types that are valid to be assigned to Path:
 	//
 	//	*CandidatePath_Dynamic
@@ -842,8 +841,8 @@ func (*CandidatePath) Descriptor() ([]byte, []int) {
 }
 
 func (x *CandidatePath) GetPreference() uint32 {
-	if x != nil {
-		return x.Preference
+	if x != nil && x.Preference != nil {
+		return *x.Preference
 	}
 	return 0
 }
@@ -3677,14 +3676,15 @@ const file_api_pola_v1_pola_proto_rawDesc = "" +
 	"\x0funderlay_family\x18\x03 \x01(\x0e2\x1a.api.pola.v1.AddressFamilyR\x0eunderlayFamily\x123\n" +
 	"\twaypoints\x18\x04 \x03(\v2\x15.api.pola.v1.WaypointR\twaypoints\"G\n" +
 	"\fExplicitPath\x127\n" +
-	"\fsegment_list\x18\x01 \x03(\v2\x14.api.pola.v1.SegmentR\vsegmentList\"\xa6\x01\n" +
-	"\rCandidatePath\x12\x1e\n" +
+	"\fsegment_list\x18\x01 \x03(\v2\x14.api.pola.v1.SegmentR\vsegmentList\"\xba\x01\n" +
+	"\rCandidatePath\x12#\n" +
 	"\n" +
-	"preference\x18\x01 \x01(\rR\n" +
-	"preference\x124\n" +
+	"preference\x18\x01 \x01(\rH\x01R\n" +
+	"preference\x88\x01\x01\x124\n" +
 	"\adynamic\x18\x02 \x01(\v2\x18.api.pola.v1.DynamicPathH\x00R\adynamic\x127\n" +
 	"\bexplicit\x18\x03 \x01(\v2\x19.api.pola.v1.ExplicitPathH\x00R\bexplicitB\x06\n" +
-	"\x04path\"\xfd\x04\n" +
+	"\x04pathB\r\n" +
+	"\v_preference\"\xfd\x04\n" +
 	"\bSRPolicy\x12\x1b\n" +
 	"\tpeer_addr\x18\x01 \x01(\fR\bpeerAddr\x12\x18\n" +
 	"\aheadend\x18\x02 \x01(\fR\aheadend\x12\x1a\n" +

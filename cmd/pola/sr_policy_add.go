@@ -118,7 +118,7 @@ type explicitPath struct {
 }
 
 type candidatePath struct {
-	Preference uint32        `yaml:"preference"`
+	Preference *uint32       `yaml:"preference"`
 	Dynamic    *dynamicPath  `yaml:"dynamic"`
 	Explicit   *explicitPath `yaml:"explicit"`
 }

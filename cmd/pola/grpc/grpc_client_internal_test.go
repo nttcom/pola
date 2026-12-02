@@ -915,7 +915,7 @@ func TestConvertSRPolicy(t *testing.T) {
 			HeadendRouterId:  testRouterID1,
 			EndpointRouterId: testRouterID2,
 			Color:            100,
-			CandidatePath:    &pb.CandidatePath{Preference: 200},
+			CandidatePath:    &pb.CandidatePath{Preference: proto.Uint32(200)},
 			LspId:            3,
 			State:            pb.SRPolicyState_SR_POLICY_STATE_UP,
 			SegmentList:      []*pb.Segment{{Sid: "16003"}},

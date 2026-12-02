@@ -78,9 +78,8 @@ message ExplicitPath {
 }
 
 message CandidatePath {
-  // Zero means "not set" in proto3 and is normalized server-side to
-  // table.DefaultPreference (100) (RFC 9256 §2.7).
-  uint32 preference = 1;
+  // Unset means table.DefaultPreference (100) (RFC 9256 §2.7).
+  optional uint32 preference = 1;
 
   oneof path {
     DynamicPath dynamic = 2;

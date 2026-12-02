@@ -2427,8 +2427,10 @@ func TestRouterIDsForCSPF(t *testing.T) {
 func TestResolvePreference(t *testing.T) {
 	t.Parallel()
 
-	assert.Equal(t, table.DefaultPreference, resolvePreference(0))
-	assert.Equal(t, uint32(200), resolvePreference(200))
+	assert.Equal(t, table.DefaultPreference, resolvePreference(nil))
+	assert.Equal(t, table.DefaultPreference, resolvePreference(&pb.CandidatePath{}))
+	assert.Equal(t, uint32(0), resolvePreference(&pb.CandidatePath{Preference: proto.Uint32(0)}))
+	assert.Equal(t, uint32(200), resolvePreference(&pb.CandidatePath{Preference: proto.Uint32(200)}))
 }
 
 func TestSegmentIfaceIDs_NilSegment(t *testing.T) {

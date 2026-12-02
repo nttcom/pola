@@ -533,7 +533,7 @@ func TestSRPolicyList(t *testing.T) {
 					Endpoint:      addrBytes(t, "192.0.2.2"),
 					PolicyName:    "with-segments",
 					Color:         100,
-					CandidatePath: &pb.CandidatePath{Preference: 200},
+					CandidatePath: &pb.CandidatePath{Preference: proto.Uint32(200)},
 					SegmentList:   []*pb.Segment{{Sid: "16002"}, {Sid: "16003"}},
 				}},
 			},

@@ -407,13 +407,13 @@ func addrFromOptionalSlice(b []byte) (netip.Addr, error) {
 	return addr.Unmap(), nil
 }
 
-// resolvePreference normalizes the proto3 zero value to table.DefaultPreference (RFC 9256 §2.7).
-func resolvePreference(preference uint32) uint32 {
-	if preference == 0 {
+// resolvePreference returns the default preference when unset (RFC 9256 §2.7).
+func resolvePreference(cp *pb.CandidatePath) uint32 {
+	if cp == nil || cp.Preference == nil {
 		return table.DefaultPreference
 	}
 
-	return preference
+	return cp.GetPreference()
 }
 
 // resolvePolicy resolves a CreateSRPolicyRequest into a resolvedPath.
@@ -425,7 +425,7 @@ func resolvePolicy(s *APIServer, req *pb.CreateSRPolicyRequest) (resolvedPath, e
 		return resolvedPath{}, err
 	}
 
-	preference := resolvePreference(policy.GetCandidatePath().GetPreference())
+	preference := resolvePreference(policy.GetCandidatePath())
 
 	switch cp := policy.GetCandidatePath().GetPath().(type) {
 	case *pb.CandidatePath_Dynamic:

@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 
 	pb "github.com/nttcom/pola/api/pola/v1"
 	"github.com/nttcom/pola/pkg/table"
@@ -229,7 +230,7 @@ func TestShowSRPolicyList(t *testing.T) {
 						EndpointRouterId: testRouterID2,
 						Color:            100,
 						CandidatePath: &pb.CandidatePath{
-							Preference: 200,
+							Preference: proto.Uint32(200),
 							Path:       &pb.CandidatePath_Dynamic{Dynamic: &pb.DynamicPath{Metric: pb.MetricType_METRIC_TYPE_TE}},
 						},
 						SegmentList: []*pb.Segment{{Sid: "16003"}, {Sid: "16002"}},
