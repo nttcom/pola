@@ -2380,24 +2380,24 @@ func (o *AssociationObject) Color() uint32 {
 	return 0
 }
 
-// Preference returns the SR Policy candidate path preference, or 0 if it is not present.
-func (o *AssociationObject) Preference() uint32 {
+// Preference returns the SR Policy candidate path preference and whether it is present.
+func (o *AssociationObject) Preference() (uint32, bool) {
 	for _, tlv := range o.TLVs {
 		switch t := tlv.(type) {
 		case *SRPolicyCandidatePathPreferenceJuniper:
-			return t.Preference
+			return t.Preference, true
 
 		case *SRPolicyCandidatePathPreference:
-			return t.Preference
+			return t.Preference, true
 
 		case *UnknownTLV:
 			if t.Type() == TLVSRPolicyCPathPreferenceJuniper && len(t.Value) >= 4 {
-				return binary.BigEndian.Uint32(t.Value)
+				return binary.BigEndian.Uint32(t.Value), true
 			}
 		}
 	}
 
-	return 0
+	return 0, false
 }
 
 // ExtendedAssociationID returns the first EXTENDED-ASSOCIATION-ID TLV
@@ -2535,16 +2535,18 @@ func NewVendorInformationObject(vendor PccType, color, preference uint32) (*Vend
 
 // Color returns the SR Policy color from the Cisco color sub-TLV, or 0 if it is not present.
 func (o *VendorInformationObject) Color() uint32 {
-	return o.subTLVUint32(SubTLVColorCisco)
+	color, _ := o.subTLVUint32(SubTLVColorCisco)
+	return color
 }
 
-// Preference returns the candidate path preference from the Cisco preference sub-TLV, or 0 if it is not present.
-func (o *VendorInformationObject) Preference() uint32 {
+// Preference returns the preference from the Cisco preference sub-TLV, if present.
+func (o *VendorInformationObject) Preference() (uint32, bool) {
 	return o.subTLVUint32(SubTLVPreferenceCisco)
 }
 
-// subTLVUint32 returns the leading uint32 of the first sub-TLV of the given type, or 0 if it is absent or too short to hold one.
-func (o *VendorInformationObject) subTLVUint32(typ TLVType) uint32 {
+// subTLVUint32 returns the first sub-TLV value as a uint32.
+// Short values are treated as absent.
+func (o *VendorInformationObject) subTLVUint32(typ TLVType) (uint32, bool) {
 	for _, tlv := range o.TLVs {
 		t, ok := tlv.(*UnknownTLV)
 		if !ok || t.Type() != typ {
@@ -2552,13 +2554,13 @@ func (o *VendorInformationObject) subTLVUint32(typ TLVType) uint32 {
 		}
 
 		if len(t.Value) < 4 {
-			return 0
+			return 0, false
 		}
 
-		return binary.BigEndian.Uint32(t.Value[:4])
+		return binary.BigEndian.Uint32(t.Value[:4]), true
 	}
 
-	return 0
+	return 0, false
 }
 
 type optParams struct {

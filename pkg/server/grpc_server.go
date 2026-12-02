@@ -524,7 +524,7 @@ func resolveDynamicPolicy(s *APIServer, req *pb.CreateSRPolicyRequest, spec tabl
 		Endpoint:    endpoint,
 		SegmentList: segmentList,
 		CandidatePath: table.CandidatePath{
-			Preference: preference,
+			Preference: new(preference),
 			Dynamic:    &table.DynamicPath{Metric: metricType, Plane: scope.Plane, Waypoints: waypointsFromPB(dyn.GetWaypoints())},
 		},
 	}, nil
@@ -599,7 +599,7 @@ func resolveExplicitPolicy(s *APIServer, spec table.EndpointSpec, explicit *pb.E
 		Endpoint:    endpoint,
 		SegmentList: segmentList,
 		CandidatePath: table.CandidatePath{
-			Preference: preference,
+			Preference: new(preference),
 			Explicit:   &table.ExplicitPath{SegmentList: segmentList},
 		},
 	}, nil
@@ -773,11 +773,10 @@ func (s *APIServer) DeleteSRPolicy(_ context.Context, input *pb.DeleteSRPolicyRe
 	}
 
 	srPolicy := table.SRPolicy{
-		Name:          inputSRPolicy.GetPolicyName(),
-		SegmentList:   segmentList,
-		Endpoint:      endpoint,
-		Color:         inputSRPolicy.GetColor(),
-		CandidatePath: table.CandidatePath{Preference: table.DefaultPreference},
+		Name:        inputSRPolicy.GetPolicyName(),
+		SegmentList: segmentList,
+		Endpoint:    endpoint,
+		Color:       inputSRPolicy.GetColor(),
 	}
 
 	id, exists := pcepSession.SearchPlspID(inputSRPolicy.GetColor(), endpoint)

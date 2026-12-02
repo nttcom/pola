@@ -730,7 +730,12 @@ func NewPCInitiateMessage(srpID uint32, srPolicy table.SRPolicy, opt ...Opt) (*P
 		return nil, err
 	}
 
-	preference := srPolicy.CandidatePath.Preference
+	// All supported encodings require an explicit preference.
+	if srPolicy.CandidatePath.Preference == nil {
+		return nil, errors.New("candidate path preference is not set")
+	}
+
+	preference := *srPolicy.CandidatePath.Preference
 
 	switch opts.pccType {
 	case JuniperLegacy:

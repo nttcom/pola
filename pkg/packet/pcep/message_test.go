@@ -144,7 +144,7 @@ func TestNewPCInitiateMessage_OriginatorASNReachesWire(t *testing.T) {
 			t.Parallel()
 
 			m, err := pcep.NewPCInitiateMessage(1, table.SRPolicy{
-				Name: testPolicyName, SegmentList: segmentList, Color: 100, CandidatePath: table.CandidatePath{Preference: 200}, Headend: srcAddr, Endpoint: dstAddr,
+				Name: testPolicyName, SegmentList: segmentList, Color: 100, CandidatePath: table.CandidatePath{Preference: new(uint32(200))}, Headend: srcAddr, Endpoint: dstAddr,
 			}, tt.opts...)
 			require.NoError(t, err, "NewPCInitiateMessage failed")
 			require.NotNil(t, m.AssociationObject, "RFC compliant PCInitiate must carry an ASSOCIATION object")
@@ -174,6 +174,28 @@ func TestNewPCInitiateMessage_OriginatorASNReachesWire(t *testing.T) {
 			assert.True(t, bytes.Contains(raw, expectedTLV), "serialized message does not carry ASN %d in the SRPOLICY-CPATH-ID TLV", tt.expectedASN)
 		})
 	}
+}
+
+// Preference 0 is valid (RFC 9256 §2.7) and must be preserved.
+func TestNewPCInitiateMessage_ZeroPreferenceReachesWire(t *testing.T) {
+	t.Parallel()
+
+	m, err := pcep.NewPCInitiateMessage(1, table.SRPolicy{
+		Name: testPolicyName, SegmentList: []table.Segment{table.NewSegmentSRMPLS(16001)}, Color: 100,
+		CandidatePath: table.CandidatePath{Preference: new(uint32(0))},
+		Headend:       netip.MustParseAddr("192.0.2.1"), Endpoint: netip.MustParseAddr("192.0.2.2"),
+	}, pcep.VendorSpecific(pcep.RFCCompliant), pcep.SRPolicyAssociation(true), pcep.OriginatorAddr(netip.MustParseAddr("192.0.2.100")))
+	require.NoError(t, err)
+
+	require.NotNil(t, m.AssociationObject)
+	preference, ok := m.AssociationObject.Preference()
+	assert.True(t, ok)
+	assert.Equal(t, uint32(0), preference)
+
+	require.NotNil(t, m.VendorInformationObject)
+	preference, ok = m.VendorInformationObject.Preference()
+	assert.True(t, ok)
+	assert.Equal(t, uint32(0), preference)
 }
 
 func hasColorTLV(o *pcep.LSPObject) bool {
@@ -253,7 +275,7 @@ func TestNewPCInitiateMessage_VendorObjectSelection(t *testing.T) {
 			t.Parallel()
 
 			m, err := pcep.NewPCInitiateMessage(1, table.SRPolicy{
-				Name: testPolicyName, SegmentList: segmentList, Color: 100, CandidatePath: table.CandidatePath{Preference: 200}, Headend: srcAddr, Endpoint: dstAddr,
+				Name: testPolicyName, SegmentList: segmentList, Color: 100, CandidatePath: table.CandidatePath{Preference: new(uint32(200))}, Headend: srcAddr, Endpoint: dstAddr,
 			}, pcep.VendorSpecific(tt.pccType), pcep.SRPolicyAssociation(tt.srpa), pcep.PeerColorCapability(tt.peerColor),
 				pcep.LocalCapabilities(pcep.DefaultCapabilities()))
 			require.NoError(t, err, "NewPCInitiateMessage failed")
@@ -270,7 +292,9 @@ func TestNewPCInitiateMessage_VendorObjectSelection(t *testing.T) {
 				require.NotNil(t, m.VendorInformationObject, "VendorInformationObject should be set")
 				assert.Equal(t, pcep.EnterpriseNumberCisco, m.VendorInformationObject.EnterpriseNumber, "unexpected EnterpriseNumber")
 				assert.Equal(t, uint32(100), m.VendorInformationObject.Color())
-				assert.Equal(t, uint32(200), m.VendorInformationObject.Preference())
+				preference, ok := m.VendorInformationObject.Preference()
+				assert.True(t, ok)
+				assert.Equal(t, uint32(200), preference)
 			} else {
 				assert.Nil(t, m.VendorInformationObject, "VendorInformationObject should not be set")
 			}
@@ -320,7 +344,7 @@ func TestNewPCInitiateMessage_ColorTLVConditions(t *testing.T) {
 
 			m, err := pcep.NewPCInitiateMessage(1, table.SRPolicy{
 				Name: testPolicyName, SegmentList: []table.Segment{table.NewSegmentSRMPLS(16001)}, Color: 100,
-				CandidatePath: table.CandidatePath{Preference: 200},
+				CandidatePath: table.CandidatePath{Preference: new(uint32(200))},
 				Headend:       netip.MustParseAddr("192.0.2.1"), Endpoint: netip.MustParseAddr("192.0.2.2"),
 			}, pcep.VendorSpecific(tt.pccType), pcep.LocalCapabilities(tt.local),
 				pcep.PeerColorCapability(tt.peerColor), pcep.SRPolicyAssociation(tt.srpa))
@@ -832,7 +856,7 @@ func TestNewPCInitiateDeleteMessage(t *testing.T) {
 
 	segmentList := []table.Segment{table.NewSegmentSRMPLS(16001)}
 	m, err := pcep.NewPCInitiateDeleteMessage(1, table.SRPolicy{
-		Name: testPolicyName, PlspID: 5, SegmentList: segmentList, Color: 100, CandidatePath: table.CandidatePath{Preference: 200},
+		Name: testPolicyName, PlspID: 5, SegmentList: segmentList, Color: 100, CandidatePath: table.CandidatePath{Preference: new(uint32(200))},
 	})
 	require.NoError(t, err)
 
@@ -866,7 +890,12 @@ func TestNewPCInitiateMessage_Errors(t *testing.T) {
 		srcAddr     netip.Addr
 		dstAddr     netip.Addr
 		opts        []pcep.Opt
+		// noPreference leaves CandidatePath.Preference unset.
+		noPreference bool
 	}{
+		"PreferenceNotSet": {
+			segmentList: validSeg, srcAddr: v4a, dstAddr: v4b, noPreference: true,
+		},
 		"InvalidSegmentType": {
 			segmentList: []table.Segment{fakeSegment{}}, srcAddr: v4a, dstAddr: v4b,
 		},
@@ -885,8 +914,13 @@ func TestNewPCInitiateMessage_Errors(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
+			cp := table.CandidatePath{Preference: new(uint32(200))}
+			if tt.noPreference {
+				cp.Preference = nil
+			}
+
 			m, err := pcep.NewPCInitiateMessage(1, table.SRPolicy{
-				Name: testPolicyName, SegmentList: tt.segmentList, Color: 100, CandidatePath: table.CandidatePath{Preference: 200}, Headend: tt.srcAddr, Endpoint: tt.dstAddr,
+				Name: testPolicyName, SegmentList: tt.segmentList, Color: 100, CandidatePath: cp, Headend: tt.srcAddr, Endpoint: tt.dstAddr,
 			}, tt.opts...)
 			require.Error(t, err)
 			assert.Nil(t, m)
@@ -901,7 +935,7 @@ func TestNewPCInitiateMessage_JuniperLegacyRejectsIPv6Endpoint(t *testing.T) {
 		Name:          testPolicyName,
 		SegmentList:   []table.Segment{table.NewSegmentSRMPLS(16001)},
 		Color:         100,
-		CandidatePath: table.CandidatePath{Preference: 200},
+		CandidatePath: table.CandidatePath{Preference: new(uint32(200))},
 		Headend:       netip.MustParseAddr("2001:db8::1"),
 		Endpoint:      netip.MustParseAddr("2001:db8::2"),
 	}, pcep.VendorSpecific(pcep.JuniperLegacy))

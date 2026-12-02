@@ -8,6 +8,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 
 	"github.com/nttcom/pola/pkg/table"
@@ -68,8 +69,16 @@ func writeSRPolicyItemText(ew *errWriter, policy table.SRPolicy) {
 	ew.printf("    Headend: %s\n", srcDstDisplay(policy.Headend.String(), policy.HeadendRouterID))
 	ew.printf("    Endpoint: %s\n", srcDstDisplay(policy.Endpoint.String(), policy.EndpointRouterID))
 	ew.printf("    Color: %d\n", policy.Color)
-	ew.printf("    Preference: %d\n", policy.CandidatePath.Preference)
+	ew.printf("    Preference: %s\n", preferenceDisplayString(policy.CandidatePath.Preference))
 	ew.printf("    SegmentList: %s\n", segmentListDisplayString(policy.SegmentList))
+}
+
+func preferenceDisplayString(preference *uint32) string {
+	if preference == nil {
+		return "-"
+	}
+
+	return strconv.FormatUint(uint64(*preference), 10)
 }
 
 // errWriter records the first write error and allows chained writes.

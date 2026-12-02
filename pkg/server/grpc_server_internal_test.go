@@ -1030,7 +1030,7 @@ func TestGetSRPolicyList_FillsMissingFieldsAndOrdersDeterministically(t *testing
 		srPolicies: []*table.SRPolicy{
 			table.NewSRPolicy(1, "policy-b", []table.Segment{seg},
 				netip.MustParseAddr("192.0.2.10"), netip.MustParseAddr("192.0.2.20"),
-				200, 100, 5, table.PolicyUp),
+				200, new(uint32(100)), 5, table.PolicyUp),
 		},
 	}
 	session1 := &Session{
@@ -1039,7 +1039,7 @@ func TestGetSRPolicyList_FillsMissingFieldsAndOrdersDeterministically(t *testing
 		srPolicies: []*table.SRPolicy{
 			table.NewSRPolicy(2, "policy-a", []table.Segment{seg},
 				netip.MustParseAddr("192.0.2.10"), netip.MustParseAddr("192.0.2.20"),
-				100, 100, 7, table.PolicyActive),
+				100, new(uint32(100)), 7, table.PolicyActive),
 		},
 	}
 
@@ -1094,14 +1094,14 @@ func TestGetSRPolicyList_FiltersBySessionAddr(t *testing.T) {
 				peerAddr:  netip.MustParseAddr("10.0.0.1"),
 				syncState: SyncStateFinished,
 				srPolicies: []*table.SRPolicy{
-					table.NewSRPolicy(1, "policy-a", []table.Segment{seg}, netip.Addr{}, netip.Addr{}, 100, 100, 0, table.PolicyUp),
+					table.NewSRPolicy(1, "policy-a", []table.Segment{seg}, netip.Addr{}, netip.Addr{}, 100, new(uint32(100)), 0, table.PolicyUp),
 				},
 			},
 			{
 				peerAddr:  netip.MustParseAddr("10.0.0.2"),
 				syncState: SyncStateFinished,
 				srPolicies: []*table.SRPolicy{
-					table.NewSRPolicy(2, "policy-b", []table.Segment{seg}, netip.Addr{}, netip.Addr{}, 200, 100, 0, table.PolicyUp),
+					table.NewSRPolicy(2, "policy-b", []table.Segment{seg}, netip.Addr{}, netip.Addr{}, 200, new(uint32(100)), 0, table.PolicyUp),
 				},
 			},
 		}},
@@ -1134,15 +1134,15 @@ func TestGetSRPolicyList_RoundTripsCandidatePathAndMetric(t *testing.T) {
 	seg, err := table.NewSegment("16003")
 	require.NoError(t, err)
 
-	knownPolicy := table.NewSRPolicy(1, "policy-known", []table.Segment{seg}, netip.Addr{}, netip.Addr{}, 100, 100, 0, table.PolicyUp)
+	knownPolicy := table.NewSRPolicy(1, "policy-known", []table.Segment{seg}, netip.Addr{}, netip.Addr{}, 100, new(uint32(100)), 0, table.PolicyUp)
 	knownPolicy.CandidatePath.Dynamic = &table.DynamicPath{
 		Metric: table.DelayMetric,
 		Plane:  table.Plane{Family: table.AFIPv4, DataPlane: table.DPSRMPLS},
 	}
 
-	unknownPolicy := table.NewSRPolicy(2, "policy-unknown", []table.Segment{seg}, netip.Addr{}, netip.Addr{}, 200, 100, 0, table.PolicyUp)
+	unknownPolicy := table.NewSRPolicy(2, "policy-unknown", []table.Segment{seg}, netip.Addr{}, netip.Addr{}, 200, new(uint32(100)), 0, table.PolicyUp)
 
-	explicitPolicy := table.NewSRPolicy(3, "policy-explicit", []table.Segment{seg}, netip.Addr{}, netip.Addr{}, 300, 100, 0, table.PolicyUp)
+	explicitPolicy := table.NewSRPolicy(3, "policy-explicit", []table.Segment{seg}, netip.Addr{}, netip.Addr{}, 300, new(uint32(100)), 0, table.PolicyUp)
 	explicitPolicy.CandidatePath.Explicit = &table.ExplicitPath{SegmentList: []table.Segment{seg}}
 
 	s := &APIServer{
@@ -1344,7 +1344,7 @@ func TestDeleteSRPolicy_HeadendOmitted(t *testing.T) {
 			Name:          testSRPolicyName,
 			Endpoint:      endpoint,
 			Color:         100,
-			CandidatePath: table.CandidatePath{Preference: 100},
+			CandidatePath: table.CandidatePath{Preference: new(uint32(100))},
 		},
 	}
 
@@ -1444,7 +1444,7 @@ func TestResolveExplicitPolicy(t *testing.T) {
 		assert.Len(t, path.SegmentList, 2)
 		require.NotNil(t, path.CandidatePath.Explicit)
 		assert.Len(t, path.CandidatePath.Explicit.SegmentList, 2)
-		assert.Equal(t, uint32(100), path.CandidatePath.Preference)
+		assert.Equal(t, new(uint32(100)), path.CandidatePath.Preference)
 	})
 
 	t.Run("empty segment list is an error", func(t *testing.T) {
@@ -1718,7 +1718,7 @@ func TestGetSRPolicyList_SortsBySameColorThenPlspIdThenName(t *testing.T) {
 	t.Parallel()
 
 	mk := func(color, plspID uint32, name string) *table.SRPolicy {
-		return table.NewSRPolicy(plspID, name, nil, netip.Addr{}, netip.Addr{}, color, 100, 0, table.PolicyUp)
+		return table.NewSRPolicy(plspID, name, nil, netip.Addr{}, netip.Addr{}, color, new(uint32(100)), 0, table.PolicyUp)
 	}
 
 	s := &APIServer{
@@ -3050,7 +3050,7 @@ func TestDeleteSRPolicy(t *testing.T) {
 
 		ss := NewSession(testLocalOpen(1), peerAddr, server, logger.NewNop(), nil, 0)
 		ss.syncState = SyncStateFinished
-		ss.srPolicies = []*table.SRPolicy{{PlspID: 1, Name: testSRPolicyName, Endpoint: endpoint, Color: 100, CandidatePath: table.CandidatePath{Preference: 100}}}
+		ss.srPolicies = []*table.SRPolicy{{PlspID: 1, Name: testSRPolicyName, Endpoint: endpoint, Color: 100, CandidatePath: table.CandidatePath{Preference: new(uint32(100))}}}
 
 		require.NoError(t, server.Close(), "failed to close server connection")
 
@@ -3070,7 +3070,7 @@ func TestDeleteSRPolicy(t *testing.T) {
 
 		ss := NewSession(testLocalOpen(1), peerAddr, server, logger.NewNop(), nil, 0)
 		ss.syncState = SyncStateFinished
-		ss.srPolicies = []*table.SRPolicy{{PlspID: 1, Name: testSRPolicyName, Endpoint: endpoint, Color: 100, CandidatePath: table.CandidatePath{Preference: 100}}}
+		ss.srPolicies = []*table.SRPolicy{{PlspID: 1, Name: testSRPolicyName, Endpoint: endpoint, Color: 100, CandidatePath: table.CandidatePath{Preference: new(uint32(100))}}}
 		ss.commitPeerOpen(OpenParams{SessionID: 1, Keepalive: 30, DeadTimer: 120}, pcep.RFCCompliant,
 			[]pcep.CapabilityInterface{pcep.NewSRPCECapability(true, false, 0)})
 
@@ -3292,7 +3292,8 @@ func TestSendSRPolicyRequest_CreatesNewPolicy(t *testing.T) {
 		Headend:     netip.MustParseAddr("10.255.0.1"),
 		Endpoint:    endpoint,
 		CandidatePath: table.CandidatePath{
-			Explicit: &table.ExplicitPath{SegmentList: segmentList},
+			Preference: new(table.DefaultPreference),
+			Explicit:   &table.ExplicitPath{SegmentList: segmentList},
 		},
 	}
 	require.NoError(t, sendSRPolicyRequest(s, req, path))
@@ -3324,7 +3325,8 @@ func TestSendSRPolicyRequest_UpdatesExistingPolicy(t *testing.T) {
 		Headend:     netip.MustParseAddr("10.255.0.1"),
 		Endpoint:    endpoint,
 		CandidatePath: table.CandidatePath{
-			Explicit: &table.ExplicitPath{SegmentList: segmentList},
+			Preference: new(table.DefaultPreference),
+			Explicit:   &table.ExplicitPath{SegmentList: segmentList},
 		},
 	}
 	require.NoError(t, sendSRPolicyRequest(s, req, path))

@@ -932,7 +932,7 @@ func TestConvertSRPolicy(t *testing.T) {
 			HeadendRouterID:  testRouterID1,
 			EndpointRouterID: testRouterID2,
 			Color:            100,
-			CandidatePath:    table.CandidatePath{Preference: 200},
+			CandidatePath:    table.CandidatePath{Preference: new(uint32(200))},
 			LSPID:            3,
 			State:            table.PolicyUp,
 		}

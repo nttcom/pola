@@ -48,7 +48,8 @@ type ExplicitPath struct {
 // The zero value represents an unknown candidate path type.
 type CandidatePath struct {
 	// Preference selects the active candidate path (RFC 9256 §2.7).
-	Preference uint32        `json:"preference"`
+	// nil means the PCC did not report a preference.
+	Preference *uint32       `json:"preference,omitempty"`
 	Dynamic    *DynamicPath  `json:"dynamic,omitempty"`
 	Explicit   *ExplicitPath `json:"explicit,omitempty"`
 }
@@ -84,7 +85,7 @@ func NewSRPolicy(
 	headend netip.Addr,
 	endpoint netip.Addr,
 	color uint32,
-	preference uint32,
+	preference *uint32,
 	lspID uint16,
 	state PolicyState,
 ) *SRPolicy {
@@ -107,7 +108,6 @@ func NewSRPolicy(
 type PolicyDiff struct {
 	Name        *string
 	Color       *uint32
-	Preference  *uint32
 	SegmentList []Segment
 	LSPID       uint16
 	State       PolicyState
@@ -124,10 +124,6 @@ func (p *SRPolicy) Update(df PolicyDiff) {
 
 	if df.Color != nil {
 		p.Color = *df.Color
-	}
-
-	if df.Preference != nil {
-		p.CandidatePath.Preference = *df.Preference
 	}
 
 	if df.SegmentList != nil {

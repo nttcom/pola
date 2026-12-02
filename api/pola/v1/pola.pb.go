@@ -799,7 +799,8 @@ func (x *ExplicitPath) GetSegmentList() []*Segment {
 
 type CandidatePath struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Unset means table.DefaultPreference (100) (RFC 9256 §2.7).
+	// In requests, unset means the default Preference (100) (RFC 9256 §2.7).
+	// In responses, unset means the PCC did not report a preference.
 	Preference *uint32 `protobuf:"varint,1,opt,name=preference,proto3,oneof" json:"preference,omitempty"`
 	// Types that are valid to be assigned to Path:
 	//

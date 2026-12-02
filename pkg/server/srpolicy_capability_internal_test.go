@@ -177,7 +177,7 @@ func TestSendPCInitiate_WireEncodingFollowsNegotiatedCapabilities(t *testing.T) 
 				Endpoint:      netip.MustParseAddr("10.255.0.2"),
 				Color:         color,
 				SegmentList:   []table.Segment{table.NewSegmentSRMPLS(16002)},
-				CandidatePath: table.CandidatePath{Preference: 200},
+				CandidatePath: table.CandidatePath{Preference: new(uint32(200))},
 			}))
 
 			msgType, body := readRawPCEPMessage(t, client)
@@ -413,7 +413,7 @@ func TestReceivePCEPMessage_AcceptedAssociations(t *testing.T) {
 			policy, found := ss.SearchSRPolicy(9)
 			require.True(t, found, "the report must be registered")
 			assert.Equal(t, uint32(55), policy.Color, "the association color takes precedence")
-			assert.Equal(t, uint32(33), policy.CandidatePath.Preference)
+			assert.Equal(t, new(uint32(33)), policy.CandidatePath.Preference)
 		})
 	}
 }

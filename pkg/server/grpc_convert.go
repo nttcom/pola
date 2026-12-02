@@ -304,7 +304,7 @@ func (s *APIServer) buildPBSRPolicy(pcepSession *Session, policy *table.SRPolicy
 }
 
 func toPBCandidatePath(cp table.CandidatePath) *pb.CandidatePath {
-	pbCP := &pb.CandidatePath{Preference: new(cp.Preference)}
+	pbCP := &pb.CandidatePath{Preference: cp.Preference}
 
 	switch {
 	case cp.Dynamic != nil:

@@ -269,7 +269,7 @@ func TestShowSRPolicyList(t *testing.T) {
 			"    Headend: 192.0.2.3\n" +
 			"    Endpoint: 192.0.2.4\n" +
 			"    Color: 0\n" +
-			"    Preference: 0\n" +
+			"    Preference: -\n" +
 			"    SegmentList: None\n"
 		assert.Equal(t, want, out.String())
 	})
@@ -361,6 +361,11 @@ func TestShowSRPolicyList(t *testing.T) {
 					PolicyName: testPolicyName,
 					Headend:    netip.MustParseAddr(testPeerAddr1).AsSlice(),
 					Endpoint:   netip.MustParseAddr(testPeerAddr2).AsSlice(),
+				}, {
+					PolicyName:    testPolicyName,
+					Headend:       netip.MustParseAddr(testPeerAddr1).AsSlice(),
+					Endpoint:      netip.MustParseAddr(testPeerAddr2).AsSlice(),
+					CandidatePath: &pb.CandidatePath{Preference: proto.Uint32(0)},
 				}},
 			}},
 		}}
@@ -376,6 +381,13 @@ func TestShowSRPolicyList(t *testing.T) {
 			"state": "up",
 			"lspDbSync": "finished",
 			"srPolicies": [{
+				"policyName": "pol1",
+				"segmentList": [],
+				"headend": "192.0.2.1",
+				"endpoint": "192.0.2.2",
+				"color": 0,
+				"candidatePath": {}
+			}, {
 				"policyName": "pol1",
 				"segmentList": [],
 				"headend": "192.0.2.1",
