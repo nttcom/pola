@@ -2458,38 +2458,51 @@ func (ss *Session) RegisterSRPolicy(sr *pcep.StateReport) error {
 }
 
 // resolveColorPreference returns the color and preference for the SR Policy.
-func (ss *Session) resolveColorPreference(sr *pcep.StateReport) (color, preference uint32) {
+// A nil color or preference means the PCC did not report one.
+func (ss *Session) resolveColorPreference(sr *pcep.StateReport) (color, preference *uint32) {
 	if ss.srPolicyEncoding() == pcep.CiscoLegacy {
-		// Cisco legacy mode: get color and preference from Vendor Information Object
-		color = sr.VendorInformationObject.Color()
-		preference = sr.VendorInformationObject.Preference()
-	} else {
-		// Check if PCC supports color capability
-		hasColor := false
+		return reportedValue(sr.VendorInformationObject.Color()), reportedValue(sr.VendorInformationObject.Preference())
+	}
 
-		for _, capability := range ss.receivedPccCapabilities {
-			if c, ok := capability.(*pcep.StatefulPCECapability); ok && c.ColorCapability {
-				hasColor = true
-				break
-			}
-		}
+	assoc := srPolicyAssociation(sr)
+	if assoc != nil {
+		color = reportedValue(assoc.Color())
+		preference = associationPreference(assoc)
 
-		var assocColor uint32
-		if assoc := srPolicyAssociation(sr); assoc != nil {
-			assocColor = assoc.Color()
-			preference = assoc.Preference()
-		}
-
-		// SR Policy Association color takes precedence
-		switch {
-		case assocColor != 0:
-			color = assocColor
-		case hasColor:
-			color = sr.LSPObject.Color()
+		// RFC 9863 §2 requires ignoring the COLOR TLV when an SR Policy Association is present.
+		if assoc.AssocType == pcep.AssocTypeSRPolicyAssociation {
+			return color, preference
 		}
 	}
 
+	// For vendor associations, prefer the association color over the COLOR TLV.
+	if color == nil && pcep.HasColorCapability(ss.receivedPccCapabilities) {
+		color = reportedValue(sr.LSPObject.Color())
+	}
+
 	return color, preference
+}
+
+func reportedValue(v uint32, ok bool) *uint32 {
+	if !ok {
+		return nil
+	}
+
+	return &v
+}
+
+// RFC 9862 §4.5.4 specifies a default preference of 100 for an absent SRPA preference;
+// vendor-specific associations have no defined default.
+func associationPreference(assoc *pcep.AssociationObject) *uint32 {
+	if p, ok := assoc.Preference(); ok {
+		return &p
+	}
+
+	if assoc.AssocType == pcep.AssocTypeSRPolicyAssociation {
+		return new(table.DefaultPreference)
+	}
+
+	return nil
 }
 
 // resolvePolicyState converts O-Flag to internal PolicyState.
@@ -2521,7 +2534,7 @@ func validateSegmentList(sr *pcep.StateReport) ([]table.Segment, error) {
 }
 
 // updateOrCreatePolicy updates an existing SR Policy or creates a new one.
-func (ss *Session) updateOrCreatePolicy(sr *pcep.StateReport, segmentList []table.Segment, color, preference uint32, state table.PolicyState) error {
+func (ss *Session) updateOrCreatePolicy(sr *pcep.StateReport, segmentList []table.Segment, color, preference *uint32, state table.PolicyState) error {
 	lspID := sr.LSPObject.LSPID
 
 	ss.srPoliciesMu.Lock()
@@ -2532,8 +2545,6 @@ func (ss *Session) updateOrCreatePolicy(sr *pcep.StateReport, segmentList []tabl
 		if p.LSPID <= lspID {
 			p.Update(table.PolicyDiff{
 				Name:        &sr.LSPObject.Name,
-				Color:       &color,
-				Preference:  &preference,
 				SegmentList: segmentList,
 				LSPID:       lspID,
 				State:       state,
@@ -2542,6 +2553,9 @@ func (ss *Session) updateOrCreatePolicy(sr *pcep.StateReport, segmentList []tabl
 			if intent, ok := ss.takeSRPolicyIntent(sr.SrpObject.SrpID); ok {
 				p.CandidatePath = intent.candidatePath
 			}
+
+			p.Color = color
+			p.CandidatePath.Preference = preference
 		}
 
 		return nil
@@ -2554,7 +2568,9 @@ func (ss *Session) updateOrCreatePolicy(sr *pcep.StateReport, segmentList []tabl
 
 	p := table.NewSRPolicy(sr.LSPObject.PlspID, sr.LSPObject.Name, segmentList, src, dst, color, preference, lspID, state)
 	if intent, ok := ss.takeSRPolicyIntent(sr.SrpObject.SrpID); ok {
+		// Restore the candidate path from intent, but keep the resolved preference.
 		p.CandidatePath = intent.candidatePath
+		p.CandidatePath.Preference = preference
 	}
 
 	ss.srPolicies = append(ss.srPolicies, p)
@@ -2634,7 +2650,7 @@ func (ss *Session) SearchPlspID(color uint32, endpoint netip.Addr) (uint32, bool
 	defer ss.srPoliciesMu.RUnlock()
 
 	for _, v := range ss.srPolicies {
-		if v.Color == color && v.Endpoint == endpoint {
+		if v.Color != nil && *v.Color == color && v.Endpoint == endpoint {
 			return v.PlspID, true
 		}
 	}
@@ -2651,7 +2667,10 @@ func (ss *Session) SRPolicies() []*table.SRPolicy {
 	for i, p := range ss.srPolicies {
 		clone := *p
 
+		clone.Color = cloneUint32Ptr(p.Color)
+		clone.CandidatePath.Preference = cloneUint32Ptr(p.CandidatePath.Preference)
 		clone.SegmentList = slices.Clone(p.SegmentList)
+
 		for j, seg := range clone.SegmentList {
 			if srv6, ok := seg.(table.SegmentSRv6); ok {
 				srv6.Structure = srv6.Structure.Clone()
@@ -2663,6 +2682,16 @@ func (ss *Session) SRPolicies() []*table.SRPolicy {
 	}
 
 	return policies
+}
+
+func cloneUint32Ptr(v *uint32) *uint32 {
+	if v == nil {
+		return nil
+	}
+
+	c := *v
+
+	return &c
 }
 
 func (ss *Session) localAddr() netip.Addr {

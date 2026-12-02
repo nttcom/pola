@@ -79,7 +79,7 @@ func deleteSRPolicy(out io.Writer, input inputFormat, jsonFlag bool, client pb.P
 	srPolicy := &pb.SRPolicy{
 		PeerAddr:   input.SRPolicy.PCEPSessionAddr.AsSlice(),
 		Endpoint:   input.SRPolicy.Endpoint.AsSlice(),
-		Color:      input.SRPolicy.Color,
+		Color:      new(input.SRPolicy.Color),
 		PolicyName: input.SRPolicy.Name,
 	}
 

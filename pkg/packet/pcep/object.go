@@ -974,15 +974,15 @@ func NewLSPObject(lspName string, color *uint32, plspID uint32) *LSPObject {
 	return o
 }
 
-// Color returns the color value from the LSPObject's Color TLV, or 0 if not present.
-func (o *LSPObject) Color() uint32 {
+// Color returns the color value and whether the COLOR TLV is present.
+func (o *LSPObject) Color() (uint32, bool) {
 	for _, tlv := range o.TLVs {
 		if t, ok := tlv.(*Color); ok {
-			return t.Color
+			return t.Color, true
 		}
 	}
 
-	return 0
+	return 0, false
 }
 
 // ERO Object (RFC 5440 §7.9).
@@ -2360,44 +2360,44 @@ func NewAssociationObject(srcAddr, dstAddr netip.Addr, color, preference uint32,
 	return o, nil
 }
 
-// Color returns the SR Policy color, or 0 if it is not present.
-func (o *AssociationObject) Color() uint32 {
+// Color returns the SR Policy color and whether it is present.
+func (o *AssociationObject) Color() (uint32, bool) {
 	for _, tlv := range o.TLVs {
 		switch t := tlv.(type) {
 		case *ExtendedAssociationIDIPv4Juniper:
-			return t.Color
+			return t.Color, true
 
 		case *ExtendedAssociationID:
-			return t.Color
+			return t.Color, true
 
 		case *UnknownTLV:
 			if t.Type() == TLVExtendedAssociationIDIPv4Juniper && len(t.Value) >= 4 {
-				return binary.BigEndian.Uint32(t.Value[:4])
+				return binary.BigEndian.Uint32(t.Value[:4]), true
 			}
 		}
 	}
 
-	return 0
+	return 0, false
 }
 
-// Preference returns the SR Policy candidate path preference, or 0 if it is not present.
-func (o *AssociationObject) Preference() uint32 {
+// Preference returns the SR Policy candidate path preference and whether it is present.
+func (o *AssociationObject) Preference() (uint32, bool) {
 	for _, tlv := range o.TLVs {
 		switch t := tlv.(type) {
 		case *SRPolicyCandidatePathPreferenceJuniper:
-			return t.Preference
+			return t.Preference, true
 
 		case *SRPolicyCandidatePathPreference:
-			return t.Preference
+			return t.Preference, true
 
 		case *UnknownTLV:
 			if t.Type() == TLVSRPolicyCPathPreferenceJuniper && len(t.Value) >= 4 {
-				return binary.BigEndian.Uint32(t.Value)
+				return binary.BigEndian.Uint32(t.Value), true
 			}
 		}
 	}
 
-	return 0
+	return 0, false
 }
 
 // ExtendedAssociationID returns the first EXTENDED-ASSOCIATION-ID TLV
@@ -2533,18 +2533,19 @@ func NewVendorInformationObject(vendor PccType, color, preference uint32) (*Vend
 	return o, nil
 }
 
-// Color returns the SR Policy color from the Cisco color sub-TLV, or 0 if it is not present.
-func (o *VendorInformationObject) Color() uint32 {
+// Color returns the SR Policy color from the Cisco color sub-TLV and whether it is present.
+func (o *VendorInformationObject) Color() (uint32, bool) {
 	return o.subTLVUint32(SubTLVColorCisco)
 }
 
-// Preference returns the candidate path preference from the Cisco preference sub-TLV, or 0 if it is not present.
-func (o *VendorInformationObject) Preference() uint32 {
+// Preference returns the preference from the Cisco preference sub-TLV, if present.
+func (o *VendorInformationObject) Preference() (uint32, bool) {
 	return o.subTLVUint32(SubTLVPreferenceCisco)
 }
 
-// subTLVUint32 returns the leading uint32 of the first sub-TLV of the given type, or 0 if it is absent or too short to hold one.
-func (o *VendorInformationObject) subTLVUint32(typ TLVType) uint32 {
+// subTLVUint32 returns the first sub-TLV value as a uint32.
+// Short values are treated as absent.
+func (o *VendorInformationObject) subTLVUint32(typ TLVType) (uint32, bool) {
 	for _, tlv := range o.TLVs {
 		t, ok := tlv.(*UnknownTLV)
 		if !ok || t.Type() != typ {
@@ -2552,13 +2553,13 @@ func (o *VendorInformationObject) subTLVUint32(typ TLVType) uint32 {
 		}
 
 		if len(t.Value) < 4 {
-			return 0
+			return 0, false
 		}
 
-		return binary.BigEndian.Uint32(t.Value[:4])
+		return binary.BigEndian.Uint32(t.Value[:4]), true
 	}
 
-	return 0
+	return 0, false
 }
 
 type optParams struct {

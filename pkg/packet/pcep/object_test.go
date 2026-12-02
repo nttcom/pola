@@ -924,12 +924,12 @@ func TestAssociationObject_ColorPreferenceFromTLVs(t *testing.T) {
 
 	cases := map[string]struct {
 		object         *pcep.AssociationObject
-		wantColor      uint32
-		wantPreference uint32
+		wantColor      *uint32
+		wantPreference *uint32
 	}{
 		"NoMatch": {
 			object:    &pcep.AssociationObject{},
-			wantColor: 0, wantPreference: 0,
+			wantColor: nil, wantPreference: nil,
 		},
 		"RFCTypedTLV": {
 			object: &pcep.AssociationObject{
@@ -938,7 +938,13 @@ func TestAssociationObject_ColorPreferenceFromTLVs(t *testing.T) {
 					&pcep.SRPolicyCandidatePathPreference{Preference: 200},
 				},
 			},
-			wantColor: 100, wantPreference: 200,
+			wantColor: new(uint32(100)), wantPreference: new(uint32(200)),
+		},
+		"ZeroPreference": {
+			object: &pcep.AssociationObject{
+				TLVs: []pcep.TLVInterface{&pcep.SRPolicyCandidatePathPreference{Preference: 0}},
+			},
+			wantColor: nil, wantPreference: new(uint32(0)),
 		},
 		"JuniperTypedTLV": {
 			object: &pcep.AssociationObject{
@@ -947,7 +953,7 @@ func TestAssociationObject_ColorPreferenceFromTLVs(t *testing.T) {
 					&pcep.SRPolicyCandidatePathPreferenceJuniper{Preference: 200},
 				},
 			},
-			wantColor: 100, wantPreference: 200,
+			wantColor: new(uint32(100)), wantPreference: new(uint32(200)),
 		},
 		// pcep.UnknownTLV fallback path must still work for vendor TLVs that are not decoded as typed TLVs.
 		"UnknownTLVDecodePath": {
@@ -963,7 +969,7 @@ func TestAssociationObject_ColorPreferenceFromTLVs(t *testing.T) {
 					},
 				},
 			},
-			wantColor: 100, wantPreference: 200,
+			wantColor: new(uint32(100)), wantPreference: new(uint32(200)),
 		},
 	}
 
@@ -971,8 +977,15 @@ func TestAssociationObject_ColorPreferenceFromTLVs(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			assert.Equal(t, tt.wantColor, tt.object.Color(), "color mismatch for '%s'", name)
-			assert.Equal(t, tt.wantPreference, tt.object.Preference(), "preference mismatch for '%s'", name)
+			assert.Equal(t, tt.wantColor, optionalValue(tt.object.Color()), "color mismatch for '%s'", name)
+
+			preference, ok := tt.object.Preference()
+			if tt.wantPreference == nil {
+				assert.False(t, ok, "preference must be absent for '%s'", name)
+			} else {
+				assert.True(t, ok, "preference must be present for '%s'", name)
+				assert.Equal(t, *tt.wantPreference, preference, "preference mismatch for '%s'", name)
+			}
 		})
 	}
 }
@@ -995,8 +1008,10 @@ func TestNewVendorInformationObject(t *testing.T) {
 			},
 		}
 		assert.Equal(t, want, got, "unexpected VendorInformationObject")
-		assert.Equal(t, uint32(100), got.Color(), "Color mismatch")
-		assert.Equal(t, uint32(200), got.Preference(), "Preference mismatch")
+		assert.Equal(t, new(uint32(100)), optionalValue(got.Color()), "Color mismatch")
+		preference, ok := got.Preference()
+		assert.True(t, ok)
+		assert.Equal(t, uint32(200), preference, "Preference mismatch")
 	})
 
 	t.Run("UnknownVendor", func(t *testing.T) {
@@ -1012,12 +1027,12 @@ func TestVendorInformationObject_ColorPreference(t *testing.T) {
 
 	cases := map[string]struct {
 		object         *pcep.VendorInformationObject
-		wantColor      uint32
-		wantPreference uint32
+		wantColor      *uint32
+		wantPreference *uint32
 	}{
 		"NoSubTLVs": {
 			object:    &pcep.VendorInformationObject{EnterpriseNumber: pcep.EnterpriseNumberCisco},
-			wantColor: 0, wantPreference: 0,
+			wantColor: nil, wantPreference: nil,
 		},
 		"ColorAndPreference": {
 			object: &pcep.VendorInformationObject{
@@ -1027,9 +1042,18 @@ func TestVendorInformationObject_ColorPreference(t *testing.T) {
 					&pcep.UnknownTLV{Typ: pcep.SubTLVPreferenceCisco, Value: pcep.Uint32ToByteSlice(200)},
 				},
 			},
-			wantColor: 100, wantPreference: 200,
+			wantColor: new(uint32(100)), wantPreference: new(uint32(200)),
 		},
-		// Values too short to hold a uint32 must yield 0 instead of panicking.
+		"ZeroPreference": {
+			object: &pcep.VendorInformationObject{
+				EnterpriseNumber: pcep.EnterpriseNumberCisco,
+				TLVs: []pcep.TLVInterface{
+					&pcep.UnknownTLV{Typ: pcep.SubTLVPreferenceCisco, Value: pcep.Uint32ToByteSlice(0)},
+				},
+			},
+			wantColor: nil, wantPreference: new(uint32(0)),
+		},
+		// Short Sub-TLV values are treated as absent.
 		"ShortSubTLVValues": {
 			object: &pcep.VendorInformationObject{
 				EnterpriseNumber: pcep.EnterpriseNumberCisco,
@@ -1038,7 +1062,7 @@ func TestVendorInformationObject_ColorPreference(t *testing.T) {
 					&pcep.UnknownTLV{Typ: pcep.SubTLVPreferenceCisco, Value: []uint8{0x00, 0x01}},
 				},
 			},
-			wantColor: 0, wantPreference: 0,
+			wantColor: nil, wantPreference: nil,
 		},
 	}
 
@@ -1046,8 +1070,15 @@ func TestVendorInformationObject_ColorPreference(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			assert.Equal(t, tt.wantColor, tt.object.Color(), "color mismatch for '%s'", name)
-			assert.Equal(t, tt.wantPreference, tt.object.Preference(), "preference mismatch for '%s'", name)
+			assert.Equal(t, tt.wantColor, optionalValue(tt.object.Color()), "color mismatch for '%s'", name)
+
+			preference, ok := tt.object.Preference()
+			if tt.wantPreference == nil {
+				assert.False(t, ok, "preference must be absent for '%s'", name)
+			} else {
+				assert.True(t, ok, "preference must be present for '%s'", name)
+				assert.Equal(t, *tt.wantPreference, preference, "preference mismatch for '%s'", name)
+			}
 		})
 	}
 }
@@ -1407,21 +1438,31 @@ func TestPathSetupTypeForSegments(t *testing.T) {
 	}
 }
 
+// optionalValue converts a (value, present) pair to a pointer, preserving the distinction between absent and zero.
+func optionalValue(v uint32, ok bool) *uint32 {
+	if !ok {
+		return nil
+	}
+
+	return &v
+}
+
 func TestLSPObject_Color(t *testing.T) {
 	t.Parallel()
 
 	cases := map[string]struct {
 		object *pcep.LSPObject
-		want   uint32
+		want   *uint32
 	}{
-		"NoTLVs":    {&pcep.LSPObject{}, 0},
-		"WithColor": {&pcep.LSPObject{TLVs: []pcep.TLVInterface{&pcep.Color{Color: 42}}}, 42},
+		"NoTLVs":    {&pcep.LSPObject{}, nil},
+		"WithColor": {&pcep.LSPObject{TLVs: []pcep.TLVInterface{&pcep.Color{Color: 42}}}, new(uint32(42))},
+		"ZeroColor": {&pcep.LSPObject{TLVs: []pcep.TLVInterface{&pcep.Color{Color: 0}}}, new(uint32(0))},
 	}
 
 	for name, tt := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tt.want, tt.object.Color())
+			assert.Equal(t, tt.want, optionalValue(tt.object.Color()))
 		})
 	}
 }

@@ -407,13 +407,13 @@ func addrFromOptionalSlice(b []byte) (netip.Addr, error) {
 	return addr.Unmap(), nil
 }
 
-// resolvePreference normalizes the proto3 zero value to table.DefaultPreference (RFC 9256 §2.7).
-func resolvePreference(preference uint32) uint32 {
-	if preference == 0 {
+// resolvePreference returns the default preference when unset (RFC 9256 §2.7).
+func resolvePreference(cp *pb.CandidatePath) uint32 {
+	if cp == nil || cp.Preference == nil {
 		return table.DefaultPreference
 	}
 
-	return preference
+	return cp.GetPreference()
 }
 
 // resolvePolicy resolves a CreateSRPolicyRequest into a resolvedPath.
@@ -425,7 +425,7 @@ func resolvePolicy(s *APIServer, req *pb.CreateSRPolicyRequest) (resolvedPath, e
 		return resolvedPath{}, err
 	}
 
-	preference := resolvePreference(policy.GetCandidatePath().GetPreference())
+	preference := resolvePreference(policy.GetCandidatePath())
 
 	switch cp := policy.GetCandidatePath().GetPath().(type) {
 	case *pb.CandidatePath_Dynamic:
@@ -524,7 +524,7 @@ func resolveDynamicPolicy(s *APIServer, req *pb.CreateSRPolicyRequest, spec tabl
 		Endpoint:    endpoint,
 		SegmentList: segmentList,
 		CandidatePath: table.CandidatePath{
-			Preference: preference,
+			Preference: new(preference),
 			Dynamic:    &table.DynamicPath{Metric: metricType, Plane: scope.Plane, Waypoints: waypointsFromPB(dyn.GetWaypoints())},
 		},
 	}, nil
@@ -599,7 +599,7 @@ func resolveExplicitPolicy(s *APIServer, spec table.EndpointSpec, explicit *pb.E
 		Endpoint:    endpoint,
 		SegmentList: segmentList,
 		CandidatePath: table.CandidatePath{
-			Preference: preference,
+			Preference: new(preference),
 			Explicit:   &table.ExplicitPath{SegmentList: segmentList},
 		},
 	}, nil
@@ -618,7 +618,7 @@ func sendSRPolicyRequest(s *APIServer, input *pb.CreateSRPolicyRequest, path res
 		SegmentList:   path.SegmentList,
 		Headend:       path.Headend,
 		Endpoint:      path.Endpoint,
-		Color:         inputSRPolicy.GetColor(),
+		Color:         new(inputSRPolicy.GetColor()),
 		CandidatePath: path.CandidatePath,
 	}
 
@@ -773,11 +773,9 @@ func (s *APIServer) DeleteSRPolicy(_ context.Context, input *pb.DeleteSRPolicyRe
 	}
 
 	srPolicy := table.SRPolicy{
-		Name:          inputSRPolicy.GetPolicyName(),
-		SegmentList:   segmentList,
-		Endpoint:      endpoint,
-		Color:         inputSRPolicy.GetColor(),
-		CandidatePath: table.CandidatePath{Preference: table.DefaultPreference},
+		Name:        inputSRPolicy.GetPolicyName(),
+		SegmentList: segmentList,
+		Endpoint:    endpoint,
 	}
 
 	id, exists := pcepSession.SearchPlspID(inputSRPolicy.GetColor(), endpoint)
@@ -896,14 +894,27 @@ const (
 	ValidationDelete ValidationKind = "Delete"
 )
 
+// validateColorInput rejects unset and zero colors (RFC 9256 §2.1).
+func validateColorInput(policy *pb.SRPolicy) error {
+	if policy.Color == nil {
+		return errors.New("policy.Color must be set")
+	}
+
+	if policy.GetColor() == 0 {
+		return errors.New("policy.Color must not be zero")
+	}
+
+	return nil
+}
+
 var validator = map[ValidationKind]func(policy *pb.SRPolicy, asn uint32) error{
 	ValidationAdd: func(policy *pb.SRPolicy, asn uint32) error {
 		if policy.PeerAddr == nil {
 			return errors.New("policy.PeerAddr must not be nil")
 		}
 
-		if policy.GetColor() == 0 {
-			return errors.New("policy.Color must not be zero")
+		if err := validateColorInput(policy); err != nil {
+			return err
 		}
 
 		if err := validateEndpointSpecInput(policy); err != nil {
@@ -927,8 +938,8 @@ var validator = map[ValidationKind]func(policy *pb.SRPolicy, asn uint32) error{
 			return errors.New("policy.PeerAddr must not be nil")
 		}
 
-		if policy.GetColor() == 0 {
-			return errors.New("policy.Color must not be zero")
+		if err := validateColorInput(policy); err != nil {
+			return err
 		}
 
 		if len(policy.GetEndpoint()) == 0 {

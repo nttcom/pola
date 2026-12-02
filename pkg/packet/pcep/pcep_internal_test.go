@@ -652,8 +652,13 @@ func TestAssociationObject_JuniperLegacyRoundTrip(t *testing.T) {
 
 	require.IsType(t, &SRPolicyCandidatePathPreferenceJuniper{}, got.TLVs[2])
 
-	assert.Equal(t, uint32(100), got.Color())
-	assert.Equal(t, uint32(200), got.Preference())
+	color, ok := got.Color()
+	assert.True(t, ok)
+	assert.Equal(t, uint32(100), color)
+
+	preference, ok := got.Preference()
+	assert.True(t, ok)
+	assert.Equal(t, uint32(200), preference)
 	assert.Equal(t, dstAddr, got.Endpoint())
 
 	assert.Equal(t, uint8(ProtocolOriginPCEP), cpID.ProtocolOrigin)

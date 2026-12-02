@@ -78,9 +78,9 @@ message ExplicitPath {
 }
 
 message CandidatePath {
-  // Zero means "not set" in proto3 and is normalized server-side to
-  // table.DefaultPreference (100) (RFC 9256 §2.7).
-  uint32 preference = 1;
+  // In requests, unset means the default Preference (100) (RFC 9256 §2.7).
+  // In responses, unset means the PCC did not report a preference.
+  optional uint32 preference = 1;
 
   oneof path {
     DynamicPath dynamic = 2;
@@ -106,7 +106,9 @@ message SRPolicy {
   // Only valid with the router ID form.
   AddressFamily endpoint_family = 18;
 
-  uint32 color = 6;
+  // In requests, required and must be non-zero (RFC 9256 §2.1).
+  // In responses, unset means the PCC did not report a color.
+  optional uint32 color = 6;
   string policy_name = 8;
 
   CandidatePath candidate_path = 19;

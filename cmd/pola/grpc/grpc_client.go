@@ -649,7 +649,7 @@ func convertSRPolicy(p *pb.SRPolicy) (table.SRPolicy, error) {
 		Endpoint:         endpoint,
 		HeadendRouterID:  p.GetHeadendRouterId(),
 		EndpointRouterID: p.GetEndpointRouterId(),
-		Color:            p.GetColor(),
+		Color:            p.Color,
 		CandidatePath:    candidatePath,
 		LSPID:            lspID,
 		State:            policyStateFromPB(p.GetState()),
@@ -670,7 +670,10 @@ func waypointsFromPB(pbWaypoints []*pb.Waypoint) []table.Waypoint {
 }
 
 func candidatePathFromPB(cp *pb.CandidatePath) (table.CandidatePath, error) {
-	tableCP := table.CandidatePath{Preference: cp.GetPreference()}
+	var tableCP table.CandidatePath
+	if cp != nil {
+		tableCP.Preference = cp.Preference
+	}
 
 	switch v := cp.GetPath().(type) {
 	case *pb.CandidatePath_Dynamic:

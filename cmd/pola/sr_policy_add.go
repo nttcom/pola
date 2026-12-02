@@ -118,7 +118,7 @@ type explicitPath struct {
 }
 
 type candidatePath struct {
-	Preference uint32        `yaml:"preference"`
+	Preference *uint32       `yaml:"preference"`
 	Dynamic    *dynamicPath  `yaml:"dynamic"`
 	Explicit   *explicitPath `yaml:"explicit"`
 }
@@ -294,7 +294,7 @@ func buildCreateSRPolicyRequest(input inputFormat, noSIDValidate bool) (*pb.Crea
 
 	srPolicy := &pb.SRPolicy{
 		PeerAddr:      input.SRPolicy.PCEPSessionAddr.AsSlice(),
-		Color:         input.SRPolicy.Color,
+		Color:         new(input.SRPolicy.Color),
 		PolicyName:    input.SRPolicy.Name,
 		CandidatePath: candidatePath,
 	}

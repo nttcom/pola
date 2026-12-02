@@ -730,7 +730,10 @@ func NewPCInitiateMessage(srpID uint32, srPolicy table.SRPolicy, opt ...Opt) (*P
 		return nil, err
 	}
 
-	preference := srPolicy.CandidatePath.Preference
+	color, preference, err := colorPreferenceToSend(srPolicy)
+	if err != nil {
+		return nil, err
+	}
 
 	switch opts.pccType {
 	case JuniperLegacy:
@@ -738,21 +741,21 @@ func NewPCInitiateMessage(srpID uint32, srPolicy table.SRPolicy, opt ...Opt) (*P
 			return nil, errors.New("JuniperLegacy encoding does not support IPv6 endpoints")
 		}
 
-		if m.AssociationObject, err = NewAssociationObject(srPolicy.Headend, srPolicy.Endpoint, srPolicy.Color, preference, VendorSpecific(opts.pccType), OriginatorASN(opts.originatorASN)); err != nil {
+		if m.AssociationObject, err = NewAssociationObject(srPolicy.Headend, srPolicy.Endpoint, color, preference, VendorSpecific(opts.pccType), OriginatorASN(opts.originatorASN)); err != nil {
 			return nil, err
 		}
 	case CiscoLegacy:
-		if m.VendorInformationObject, err = NewVendorInformationObject(CiscoLegacy, srPolicy.Color, preference); err != nil {
+		if m.VendorInformationObject, err = NewVendorInformationObject(CiscoLegacy, color, preference); err != nil {
 			return nil, err
 		}
 	case RFCCompliant:
 		if opts.srPolicyAssociation {
-			if m.AssociationObject, err = NewAssociationObject(srPolicy.Headend, srPolicy.Endpoint, srPolicy.Color, preference, OriginatorASN(opts.originatorASN), OriginatorAddr(opts.originatorAddr)); err != nil {
+			if m.AssociationObject, err = NewAssociationObject(srPolicy.Headend, srPolicy.Endpoint, color, preference, OriginatorASN(opts.originatorASN), OriginatorAddr(opts.originatorAddr)); err != nil {
 				return nil, err
 			}
 		}
 
-		if m.VendorInformationObject, err = NewVendorInformationObject(CiscoLegacy, srPolicy.Color, preference); err != nil {
+		if m.VendorInformationObject, err = NewVendorInformationObject(CiscoLegacy, color, preference); err != nil {
 			return nil, err
 		}
 	default:
@@ -760,9 +763,21 @@ func NewPCInitiateMessage(srpID uint32, srPolicy table.SRPolicy, opt ...Opt) (*P
 	}
 
 	// PLSP-ID is 0 on instantiation; the PCC assigns it (RFC 8281 §5.3.1).
-	m.LSPObject = NewLSPObject(srPolicy.Name, colorTLVValue(srPolicy.Color, opts, m.AssociationObject), 0)
+	m.LSPObject = NewLSPObject(srPolicy.Name, colorTLVValue(color, opts, m.AssociationObject), 0)
 
 	return m, nil
+}
+
+func colorPreferenceToSend(srPolicy table.SRPolicy) (color, preference uint32, err error) {
+	if srPolicy.Color == nil {
+		return 0, 0, errors.New("SR Policy color is not set")
+	}
+
+	if srPolicy.CandidatePath.Preference == nil {
+		return 0, 0, errors.New("candidate path preference is not set")
+	}
+
+	return *srPolicy.Color, *srPolicy.CandidatePath.Preference, nil
 }
 
 // colorTLVValue returns the COLOR TLV value, or nil when RFC 9863 §2

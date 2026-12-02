@@ -46,6 +46,7 @@ const (
 	testRouterID1      = "0000.0000.0001"
 	testRouterID2      = "0000.0000.0002"
 	wantErrColorZero   = "Color must not be zero"
+	wantErrColorUnset  = "policy.Color must be set"
 )
 
 func TestStatusFromCSPFError(t *testing.T) {
@@ -336,7 +337,7 @@ func explicitPolicyRequest(noSIDValidate bool, _ string) *pb.CreateSRPolicyReque
 	return &pb.CreateSRPolicyRequest{
 		SrPolicy: &pb.SRPolicy{
 			PolicyName: testSRPolicyName,
-			Color:      100,
+			Color:      new(uint32(100)),
 		},
 		NoSidValidate: noSIDValidate,
 	}
@@ -346,7 +347,7 @@ func dynamicPolicyRequest() *pb.CreateSRPolicyRequest {
 	return &pb.CreateSRPolicyRequest{
 		SrPolicy: &pb.SRPolicy{
 			PolicyName: testSRPolicyName,
-			Color:      100,
+			Color:      new(uint32(100)),
 		},
 	}
 }
@@ -1030,7 +1031,7 @@ func TestGetSRPolicyList_FillsMissingFieldsAndOrdersDeterministically(t *testing
 		srPolicies: []*table.SRPolicy{
 			table.NewSRPolicy(1, "policy-b", []table.Segment{seg},
 				netip.MustParseAddr("192.0.2.10"), netip.MustParseAddr("192.0.2.20"),
-				200, 100, 5, table.PolicyUp),
+				new(uint32(200)), new(uint32(100)), 5, table.PolicyUp),
 		},
 	}
 	session1 := &Session{
@@ -1039,7 +1040,7 @@ func TestGetSRPolicyList_FillsMissingFieldsAndOrdersDeterministically(t *testing
 		srPolicies: []*table.SRPolicy{
 			table.NewSRPolicy(2, "policy-a", []table.Segment{seg},
 				netip.MustParseAddr("192.0.2.10"), netip.MustParseAddr("192.0.2.20"),
-				100, 100, 7, table.PolicyActive),
+				new(uint32(100)), new(uint32(100)), 7, table.PolicyActive),
 		},
 	}
 
@@ -1094,14 +1095,14 @@ func TestGetSRPolicyList_FiltersBySessionAddr(t *testing.T) {
 				peerAddr:  netip.MustParseAddr("10.0.0.1"),
 				syncState: SyncStateFinished,
 				srPolicies: []*table.SRPolicy{
-					table.NewSRPolicy(1, "policy-a", []table.Segment{seg}, netip.Addr{}, netip.Addr{}, 100, 100, 0, table.PolicyUp),
+					table.NewSRPolicy(1, "policy-a", []table.Segment{seg}, netip.Addr{}, netip.Addr{}, new(uint32(100)), new(uint32(100)), 0, table.PolicyUp),
 				},
 			},
 			{
 				peerAddr:  netip.MustParseAddr("10.0.0.2"),
 				syncState: SyncStateFinished,
 				srPolicies: []*table.SRPolicy{
-					table.NewSRPolicy(2, "policy-b", []table.Segment{seg}, netip.Addr{}, netip.Addr{}, 200, 100, 0, table.PolicyUp),
+					table.NewSRPolicy(2, "policy-b", []table.Segment{seg}, netip.Addr{}, netip.Addr{}, new(uint32(200)), new(uint32(100)), 0, table.PolicyUp),
 				},
 			},
 		}},
@@ -1134,15 +1135,15 @@ func TestGetSRPolicyList_RoundTripsCandidatePathAndMetric(t *testing.T) {
 	seg, err := table.NewSegment("16003")
 	require.NoError(t, err)
 
-	knownPolicy := table.NewSRPolicy(1, "policy-known", []table.Segment{seg}, netip.Addr{}, netip.Addr{}, 100, 100, 0, table.PolicyUp)
+	knownPolicy := table.NewSRPolicy(1, "policy-known", []table.Segment{seg}, netip.Addr{}, netip.Addr{}, new(uint32(100)), new(uint32(100)), 0, table.PolicyUp)
 	knownPolicy.CandidatePath.Dynamic = &table.DynamicPath{
 		Metric: table.DelayMetric,
 		Plane:  table.Plane{Family: table.AFIPv4, DataPlane: table.DPSRMPLS},
 	}
 
-	unknownPolicy := table.NewSRPolicy(2, "policy-unknown", []table.Segment{seg}, netip.Addr{}, netip.Addr{}, 200, 100, 0, table.PolicyUp)
+	unknownPolicy := table.NewSRPolicy(2, "policy-unknown", []table.Segment{seg}, netip.Addr{}, netip.Addr{}, new(uint32(200)), new(uint32(100)), 0, table.PolicyUp)
 
-	explicitPolicy := table.NewSRPolicy(3, "policy-explicit", []table.Segment{seg}, netip.Addr{}, netip.Addr{}, 300, 100, 0, table.PolicyUp)
+	explicitPolicy := table.NewSRPolicy(3, "policy-explicit", []table.Segment{seg}, netip.Addr{}, netip.Addr{}, new(uint32(300)), new(uint32(100)), 0, table.PolicyUp)
 	explicitPolicy.CandidatePath.Explicit = &table.ExplicitPath{SegmentList: []table.Segment{seg}}
 
 	s := &APIServer{
@@ -1343,8 +1344,8 @@ func TestDeleteSRPolicy_HeadendOmitted(t *testing.T) {
 			PlspID:        1,
 			Name:          testSRPolicyName,
 			Endpoint:      endpoint,
-			Color:         100,
-			CandidatePath: table.CandidatePath{Preference: 100},
+			Color:         new(uint32(100)),
+			CandidatePath: table.CandidatePath{Preference: new(uint32(100))},
 		},
 	}
 
@@ -1355,7 +1356,7 @@ func TestDeleteSRPolicy_HeadendOmitted(t *testing.T) {
 		SrPolicy: &pb.SRPolicy{
 			PeerAddr:   peerAddr.AsSlice(),
 			Endpoint:   endpoint.AsSlice(),
-			Color:      100,
+			Color:      new(uint32(100)),
 			PolicyName: testSRPolicyName,
 		},
 	}
@@ -1444,7 +1445,7 @@ func TestResolveExplicitPolicy(t *testing.T) {
 		assert.Len(t, path.SegmentList, 2)
 		require.NotNil(t, path.CandidatePath.Explicit)
 		assert.Len(t, path.CandidatePath.Explicit.SegmentList, 2)
-		assert.Equal(t, uint32(100), path.CandidatePath.Preference)
+		assert.Equal(t, new(uint32(100)), path.CandidatePath.Preference)
 	})
 
 	t.Run("empty segment list is an error", func(t *testing.T) {
@@ -1718,7 +1719,7 @@ func TestGetSRPolicyList_SortsBySameColorThenPlspIdThenName(t *testing.T) {
 	t.Parallel()
 
 	mk := func(color, plspID uint32, name string) *table.SRPolicy {
-		return table.NewSRPolicy(plspID, name, nil, netip.Addr{}, netip.Addr{}, color, 100, 0, table.PolicyUp)
+		return table.NewSRPolicy(plspID, name, nil, netip.Addr{}, netip.Addr{}, new(color), new(uint32(100)), 0, table.PolicyUp)
 	}
 
 	s := &APIServer{
@@ -2427,8 +2428,10 @@ func TestRouterIDsForCSPF(t *testing.T) {
 func TestResolvePreference(t *testing.T) {
 	t.Parallel()
 
-	assert.Equal(t, table.DefaultPreference, resolvePreference(0))
-	assert.Equal(t, uint32(200), resolvePreference(200))
+	assert.Equal(t, table.DefaultPreference, resolvePreference(nil))
+	assert.Equal(t, table.DefaultPreference, resolvePreference(&pb.CandidatePath{}))
+	assert.Equal(t, uint32(0), resolvePreference(&pb.CandidatePath{Preference: proto.Uint32(0)}))
+	assert.Equal(t, uint32(200), resolvePreference(&pb.CandidatePath{Preference: proto.Uint32(200)}))
 }
 
 func TestSegmentIfaceIDs_NilSegment(t *testing.T) {
@@ -2454,7 +2457,7 @@ func TestCreateSRPolicy(t *testing.T) {
 			Asn: 65000,
 			SrPolicy: &pb.SRPolicy{
 				PolicyName:       testSRPolicyName,
-				Color:            100,
+				Color:            new(uint32(100)),
 				PeerAddr:         netip.MustParseAddr("10.0.255.1").AsSlice(),
 				HeadendRouterId:  "r1",
 				EndpointRouterId: "r2",
@@ -2656,7 +2659,7 @@ func TestCreateSRPolicy_EndpointFamilyIndependentOfUnderlayPlane(t *testing.T) {
 			Asn: 1,
 			SrPolicy: &pb.SRPolicy{
 				PolicyName:       testSRPolicyName,
-				Color:            100,
+				Color:            new(uint32(100)),
 				PeerAddr:         peerAddr.AsSlice(),
 				HeadendRouterId:  "A",
 				EndpointRouterId: "B",
@@ -2718,7 +2721,7 @@ func TestCreateSRPolicy_EndpointFamilyIndependentOfUnderlayPlane(t *testing.T) {
 			Asn: 1,
 			SrPolicy: &pb.SRPolicy{
 				PolicyName:       testSRPolicyName,
-				Color:            100,
+				Color:            new(uint32(100)),
 				PeerAddr:         peerAddr.AsSlice(),
 				HeadendRouterId:  "C",
 				EndpointRouterId: "D",
@@ -2762,7 +2765,7 @@ func TestCreateSRPolicy_SRv6WithoutLocalAddr(t *testing.T) {
 	req := &pb.CreateSRPolicyRequest{
 		SrPolicy: &pb.SRPolicy{
 			PolicyName: testSRPolicyName,
-			Color:      100,
+			Color:      new(uint32(100)),
 			PeerAddr:   netip.MustParseAddr("10.0.255.1").AsSlice(),
 			Headend:    netip.MustParseAddr("2001:db8:e::1").AsSlice(),
 			Endpoint:   netip.MustParseAddr("2001:db8:e::2").AsSlice(),
@@ -2806,7 +2809,7 @@ func TestCreateSRPolicy_StatusCodes(t *testing.T) {
 		return &pb.CreateSRPolicyRequest{
 			Asn: 65000,
 			SrPolicy: &pb.SRPolicy{
-				PolicyName: testSRPolicyName, Color: 100,
+				PolicyName: testSRPolicyName, Color: new(uint32(100)),
 				PeerAddr:         netip.MustParseAddr("10.0.255.1").AsSlice(),
 				HeadendRouterId:  "r1",
 				EndpointRouterId: "r2",
@@ -2845,7 +2848,11 @@ func TestCreateSRPolicy_StatusCodes(t *testing.T) {
 			codes.InvalidArgument, ReasonInvalidRequest, "policy.Asn must not be zero",
 		},
 		{
-			"color is zero", true, func() *pb.CreateSRPolicyRequest { r := explicitReq(); r.SrPolicy.Color = 0; return r },
+			"color is unset", true, func() *pb.CreateSRPolicyRequest { r := explicitReq(); r.SrPolicy.Color = nil; return r },
+			codes.InvalidArgument, ReasonInvalidRequest, wantErrColorUnset,
+		},
+		{
+			"color is zero", true, func() *pb.CreateSRPolicyRequest { r := explicitReq(); r.SrPolicy.Color = new(uint32(0)); return r },
 			codes.InvalidArgument, ReasonInvalidRequest, wantErrColorZero,
 		},
 		{
@@ -2970,7 +2977,7 @@ func TestDeleteSRPolicy(t *testing.T) {
 		return &pb.SRPolicy{
 			PeerAddr:   peerAddr.AsSlice(),
 			Endpoint:   endpoint.AsSlice(),
-			Color:      100,
+			Color:      new(uint32(100)),
 			PolicyName: testSRPolicyName,
 		}
 	}
@@ -3048,7 +3055,7 @@ func TestDeleteSRPolicy(t *testing.T) {
 
 		ss := NewSession(testLocalOpen(1), peerAddr, server, logger.NewNop(), nil, 0)
 		ss.syncState = SyncStateFinished
-		ss.srPolicies = []*table.SRPolicy{{PlspID: 1, Name: testSRPolicyName, Endpoint: endpoint, Color: 100, CandidatePath: table.CandidatePath{Preference: 100}}}
+		ss.srPolicies = []*table.SRPolicy{{PlspID: 1, Name: testSRPolicyName, Endpoint: endpoint, Color: new(uint32(100)), CandidatePath: table.CandidatePath{Preference: new(uint32(100))}}}
 
 		require.NoError(t, server.Close(), "failed to close server connection")
 
@@ -3068,7 +3075,7 @@ func TestDeleteSRPolicy(t *testing.T) {
 
 		ss := NewSession(testLocalOpen(1), peerAddr, server, logger.NewNop(), nil, 0)
 		ss.syncState = SyncStateFinished
-		ss.srPolicies = []*table.SRPolicy{{PlspID: 1, Name: testSRPolicyName, Endpoint: endpoint, Color: 100, CandidatePath: table.CandidatePath{Preference: 100}}}
+		ss.srPolicies = []*table.SRPolicy{{PlspID: 1, Name: testSRPolicyName, Endpoint: endpoint, Color: new(uint32(100)), CandidatePath: table.CandidatePath{Preference: new(uint32(100))}}}
 		ss.commitPeerOpen(OpenParams{SessionID: 1, Keepalive: 30, DeadTimer: 120}, pcep.RFCCompliant,
 			[]pcep.CapabilityInterface{pcep.NewSRPCECapability(true, false, 0)})
 
@@ -3091,7 +3098,7 @@ func TestValidate_AddRequiresNonZeroASN(t *testing.T) {
 
 	policy := &pb.SRPolicy{
 		PeerAddr:         []byte{10, 0, 0, 1},
-		Color:            100,
+		Color:            new(uint32(100)),
 		HeadendRouterId:  "r1",
 		EndpointRouterId: "r2",
 		CandidatePath: &pb.CandidatePath{Path: &pb.CandidatePath_Explicit{Explicit: &pb.ExplicitPath{
@@ -3104,7 +3111,7 @@ func TestValidate_AddRequiresNonZeroASN(t *testing.T) {
 func TestValidate_UnknownKind(t *testing.T) {
 	t.Parallel()
 
-	policy := &pb.SRPolicy{PeerAddr: []byte{10, 0, 0, 1}, Color: 100}
+	policy := &pb.SRPolicy{PeerAddr: []byte{10, 0, 0, 1}, Color: new(uint32(100))}
 	assert.ErrorContains(t, validate(policy, 100, ValidationKind("bogus")), "unknown validation kind")
 }
 
@@ -3113,7 +3120,7 @@ func TestValidate_Add(t *testing.T) {
 
 	full := func() *pb.SRPolicy {
 		return &pb.SRPolicy{
-			PeerAddr: []byte{10, 0, 0, 1}, Color: 100,
+			PeerAddr: []byte{10, 0, 0, 1}, Color: new(uint32(100)),
 			HeadendRouterId: "r1", EndpointRouterId: "r2",
 			CandidatePath: &pb.CandidatePath{Path: &pb.CandidatePath_Dynamic{Dynamic: &pb.DynamicPath{}}},
 		}
@@ -3126,7 +3133,8 @@ func TestValidate_Add(t *testing.T) {
 	}{
 		{name: "valid"},
 		{name: "missing PCEP session address", mutate: func(p *pb.SRPolicy) { p.PeerAddr = nil }, wantErr: "policy.PeerAddr must not be nil"},
-		{name: "zero color", mutate: func(p *pb.SRPolicy) { p.Color = 0 }, wantErr: wantErrColorZero},
+		{name: "unset color", mutate: func(p *pb.SRPolicy) { p.Color = nil }, wantErr: wantErrColorUnset},
+		{name: "zero color", mutate: func(p *pb.SRPolicy) { p.Color = new(uint32(0)) }, wantErr: wantErrColorZero},
 		{
 			name:    "missing headend router ID",
 			mutate:  func(p *pb.SRPolicy) { p.HeadendRouterId = "" },
@@ -3165,7 +3173,7 @@ func TestValidate_AddAddressForm(t *testing.T) {
 	full := func() *pb.SRPolicy {
 		return &pb.SRPolicy{
 			PeerAddr: []byte{10, 0, 0, 1},
-			Color:    100,
+			Color:    new(uint32(100)),
 			Headend:  []byte{10, 0, 0, 1},
 			Endpoint: []byte{10, 0, 0, 2},
 			CandidatePath: &pb.CandidatePath{Path: &pb.CandidatePath_Explicit{Explicit: &pb.ExplicitPath{
@@ -3181,7 +3189,8 @@ func TestValidate_AddAddressForm(t *testing.T) {
 	}{
 		{name: "valid"},
 		{name: "missing PCEP session address", mutate: func(p *pb.SRPolicy) { p.PeerAddr = nil }, wantErr: "policy.PeerAddr must not be nil"},
-		{name: "zero color", mutate: func(p *pb.SRPolicy) { p.Color = 0 }, wantErr: wantErrColorZero},
+		{name: "unset color", mutate: func(p *pb.SRPolicy) { p.Color = nil }, wantErr: wantErrColorUnset},
+		{name: "zero color", mutate: func(p *pb.SRPolicy) { p.Color = new(uint32(0)) }, wantErr: wantErrColorZero},
 		{name: "missing headend address", mutate: func(p *pb.SRPolicy) { p.Headend = nil }, wantErr: "both policy.Headend and policy.Endpoint must be set"},
 		{name: "missing endpoint address", mutate: func(p *pb.SRPolicy) { p.Endpoint = nil }, wantErr: "both policy.Headend and policy.Endpoint must be set"},
 		{
@@ -3218,7 +3227,7 @@ func TestValidate_Delete(t *testing.T) {
 	full := func() *pb.SRPolicy {
 		return &pb.SRPolicy{
 			PeerAddr:   []byte{10, 0, 0, 1},
-			Color:      100,
+			Color:      new(uint32(100)),
 			Endpoint:   []byte{10, 0, 0, 2},
 			PolicyName: testSRPolicyName,
 		}
@@ -3231,7 +3240,8 @@ func TestValidate_Delete(t *testing.T) {
 	}{
 		{name: "valid"},
 		{name: "missing PCEP session address", mutate: func(p *pb.SRPolicy) { p.PeerAddr = nil }, wantErr: "policy.PeerAddr must not be nil"},
-		{name: "zero color", mutate: func(p *pb.SRPolicy) { p.Color = 0 }, wantErr: wantErrColorZero},
+		{name: "unset color", mutate: func(p *pb.SRPolicy) { p.Color = nil }, wantErr: wantErrColorUnset},
+		{name: "zero color", mutate: func(p *pb.SRPolicy) { p.Color = new(uint32(0)) }, wantErr: wantErrColorZero},
 		{name: "missing endpoint address", mutate: func(p *pb.SRPolicy) { p.Endpoint = nil }, wantErr: "policy.Endpoint must not be empty"},
 		{name: "missing policy name", mutate: func(p *pb.SRPolicy) { p.PolicyName = "" }, wantErr: "PolicyName must not be empty"},
 	}
@@ -3282,7 +3292,7 @@ func TestSendSRPolicyRequest_CreatesNewPolicy(t *testing.T) {
 		[]pcep.CapabilityInterface{pcep.NewSRPCECapability(true, false, 0)})
 
 	s := &APIServer{pce: &Server{sessionList: []*Session{ss}}, logger: logger.NewNop()}
-	req := &pb.CreateSRPolicyRequest{SrPolicy: &pb.SRPolicy{PeerAddr: peerAddr.AsSlice(), Color: 100}}
+	req := &pb.CreateSRPolicyRequest{SrPolicy: &pb.SRPolicy{PeerAddr: peerAddr.AsSlice(), Color: new(uint32(100))}}
 	segmentList := []table.Segment{table.NewSegmentSRMPLS(16003)}
 
 	path := resolvedPath{
@@ -3290,7 +3300,8 @@ func TestSendSRPolicyRequest_CreatesNewPolicy(t *testing.T) {
 		Headend:     netip.MustParseAddr("10.255.0.1"),
 		Endpoint:    endpoint,
 		CandidatePath: table.CandidatePath{
-			Explicit: &table.ExplicitPath{SegmentList: segmentList},
+			Preference: new(table.DefaultPreference),
+			Explicit:   &table.ExplicitPath{SegmentList: segmentList},
 		},
 	}
 	require.NoError(t, sendSRPolicyRequest(s, req, path))
@@ -3309,12 +3320,12 @@ func TestSendSRPolicyRequest_UpdatesExistingPolicy(t *testing.T) {
 	endpoint := netip.MustParseAddr("10.255.0.2")
 	ss := NewSession(testLocalOpen(1), peerAddr, server, logger.NewNop(), nil, 0)
 	ss.syncState = SyncStateFinished
-	ss.srPolicies = []*table.SRPolicy{{PlspID: 7, Color: 100, Endpoint: endpoint}}
+	ss.srPolicies = []*table.SRPolicy{{PlspID: 7, Color: new(uint32(100)), Endpoint: endpoint}}
 	ss.commitPeerOpen(OpenParams{SessionID: 1, Keepalive: 30, DeadTimer: 120}, pcep.RFCCompliant,
 		[]pcep.CapabilityInterface{pcep.NewSRPCECapability(true, false, 0)})
 
 	s := &APIServer{pce: &Server{sessionList: []*Session{ss}}, logger: logger.NewNop()}
-	req := &pb.CreateSRPolicyRequest{SrPolicy: &pb.SRPolicy{PeerAddr: peerAddr.AsSlice(), Color: 100}}
+	req := &pb.CreateSRPolicyRequest{SrPolicy: &pb.SRPolicy{PeerAddr: peerAddr.AsSlice(), Color: new(uint32(100))}}
 	segmentList := []table.Segment{table.NewSegmentSRMPLS(16003)}
 
 	path := resolvedPath{
@@ -3322,7 +3333,8 @@ func TestSendSRPolicyRequest_UpdatesExistingPolicy(t *testing.T) {
 		Headend:     netip.MustParseAddr("10.255.0.1"),
 		Endpoint:    endpoint,
 		CandidatePath: table.CandidatePath{
-			Explicit: &table.ExplicitPath{SegmentList: segmentList},
+			Preference: new(table.DefaultPreference),
+			Explicit:   &table.ExplicitPath{SegmentList: segmentList},
 		},
 	}
 	require.NoError(t, sendSRPolicyRequest(s, req, path))
@@ -3341,12 +3353,12 @@ func TestSendSRPolicyRequest_UpdateSendFailure(t *testing.T) {
 	endpoint := netip.MustParseAddr("10.255.0.2")
 	ss := NewSession(testLocalOpen(1), peerAddr, server, logger.NewNop(), nil, 0)
 	ss.syncState = SyncStateFinished
-	ss.srPolicies = []*table.SRPolicy{{PlspID: 7, Color: 100, Endpoint: endpoint}}
+	ss.srPolicies = []*table.SRPolicy{{PlspID: 7, Color: new(uint32(100)), Endpoint: endpoint}}
 
 	require.NoError(t, server.Close(), "failed to close server connection")
 
 	s := &APIServer{pce: &Server{sessionList: []*Session{ss}}, logger: logger.NewNop()}
-	req := &pb.CreateSRPolicyRequest{SrPolicy: &pb.SRPolicy{PeerAddr: peerAddr.AsSlice(), Color: 100}}
+	req := &pb.CreateSRPolicyRequest{SrPolicy: &pb.SRPolicy{PeerAddr: peerAddr.AsSlice(), Color: new(uint32(100))}}
 	segmentList := []table.Segment{table.NewSegmentSRMPLS(16003)}
 
 	path := resolvedPath{
@@ -3378,7 +3390,7 @@ func TestSendSRPolicyRequest_CreateSendFailure(t *testing.T) {
 	require.NoError(t, server.Close(), "failed to close server connection")
 
 	s := &APIServer{pce: &Server{sessionList: []*Session{ss}}, logger: logger.NewNop()}
-	req := &pb.CreateSRPolicyRequest{SrPolicy: &pb.SRPolicy{PeerAddr: peerAddr.AsSlice(), Color: 100}}
+	req := &pb.CreateSRPolicyRequest{SrPolicy: &pb.SRPolicy{PeerAddr: peerAddr.AsSlice(), Color: new(uint32(100))}}
 	segmentList := []table.Segment{table.NewSegmentSRMPLS(16003)}
 
 	path := resolvedPath{

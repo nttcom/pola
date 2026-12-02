@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 
 	pb "github.com/nttcom/pola/api/pola/v1"
 	"github.com/nttcom/pola/pkg/table"
@@ -227,9 +228,9 @@ func TestShowSRPolicyList(t *testing.T) {
 						HeadendRouterId:  testRouterID1,
 						Endpoint:         netip.MustParseAddr(testPeerAddr2).AsSlice(),
 						EndpointRouterId: testRouterID2,
-						Color:            100,
+						Color:            new(uint32(100)),
 						CandidatePath: &pb.CandidatePath{
-							Preference: 200,
+							Preference: proto.Uint32(200),
 							Path:       &pb.CandidatePath_Dynamic{Dynamic: &pb.DynamicPath{Metric: pb.MetricType_METRIC_TYPE_TE}},
 						},
 						SegmentList: []*pb.Segment{{Sid: "16003"}, {Sid: "16002"}},
@@ -267,8 +268,8 @@ func TestShowSRPolicyList(t *testing.T) {
 			"    State: \n" +
 			"    Headend: 192.0.2.3\n" +
 			"    Endpoint: 192.0.2.4\n" +
-			"    Color: 0\n" +
-			"    Preference: 0\n" +
+			"    Color: -\n" +
+			"    Preference: -\n" +
 			"    SegmentList: None\n"
 		assert.Equal(t, want, out.String())
 	})
@@ -360,6 +361,12 @@ func TestShowSRPolicyList(t *testing.T) {
 					PolicyName: testPolicyName,
 					Headend:    netip.MustParseAddr(testPeerAddr1).AsSlice(),
 					Endpoint:   netip.MustParseAddr(testPeerAddr2).AsSlice(),
+				}, {
+					PolicyName:    testPolicyName,
+					Headend:       netip.MustParseAddr(testPeerAddr1).AsSlice(),
+					Endpoint:      netip.MustParseAddr(testPeerAddr2).AsSlice(),
+					Color:         proto.Uint32(0),
+					CandidatePath: &pb.CandidatePath{Preference: proto.Uint32(0)},
 				}},
 			}},
 		}}
@@ -375,6 +382,12 @@ func TestShowSRPolicyList(t *testing.T) {
 			"state": "up",
 			"lspDbSync": "finished",
 			"srPolicies": [{
+				"policyName": "pol1",
+				"segmentList": [],
+				"headend": "192.0.2.1",
+				"endpoint": "192.0.2.2",
+				"candidatePath": {}
+			}, {
 				"policyName": "pol1",
 				"segmentList": [],
 				"headend": "192.0.2.1",
