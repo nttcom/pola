@@ -231,6 +231,32 @@ func TestSRPolicies_SnapshotSegmentListIsIndependent(t *testing.T) {
 	assert.Equal(t, want, got.SegmentList[0], "mutating the snapshot's SegmentList changed the session's SR Policy")
 }
 
+func TestSRPolicies_SnapshotColorAndPreferenceAreIndependent(t *testing.T) {
+	t.Parallel()
+
+	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), nil, 0)
+	ss.srPolicies = append(ss.srPolicies, table.NewSRPolicy(1, "pe01-policy1", nil, netip.MustParseAddr("10.255.0.1"), netip.MustParseAddr("10.255.0.2"), new(uint32(100)), new(uint32(200)), 0, table.PolicyUp))
+
+	policies := ss.SRPolicies()
+	require.Len(t, policies, 1)
+	require.NotNil(t, policies[0].Color)
+	require.NotNil(t, policies[0].CandidatePath.Preference)
+
+	*policies[0].Color = 999
+	*policies[0].CandidatePath.Preference = 999
+
+	got, found := ss.SearchSRPolicy(1)
+	require.True(t, found, "SR Policy was not registered")
+	require.NotNil(t, got.Color)
+	require.NotNil(t, got.CandidatePath.Preference)
+	assert.Equal(t, uint32(100), *got.Color, "mutating the snapshot's Color changed the session's SR Policy")
+	assert.Equal(t, uint32(200), *got.CandidatePath.Preference, "mutating the snapshot's Preference changed the session's SR Policy")
+
+	plspID, found := ss.SearchPlspID(100, netip.MustParseAddr("10.255.0.2"))
+	assert.True(t, found, "SearchPlspID no longer matches the original color after snapshot mutation")
+	assert.Equal(t, uint32(1), plspID)
+}
+
 func TestSRPolicies_SnapshotSRv6StructureIsIndependent(t *testing.T) {
 	t.Parallel()
 
@@ -238,7 +264,7 @@ func TestSRPolicies_SnapshotSRv6StructureIsIndependent(t *testing.T) {
 
 	srv6Seg := table.NewSegmentSRv6(table.SRv6SID(netip.MustParseAddr("2001:db8:1005::")))
 	srv6Seg.Structure = &table.SIDStructure{LocalBlock: 32, LocalNode: 16, LocalArg: 80}
-	ss.srPolicies = append(ss.srPolicies, table.NewSRPolicy(1, "pe01-policy1", []table.Segment{srv6Seg}, netip.MustParseAddr("10.255.0.1"), netip.MustParseAddr("10.255.0.2"), 0, nil, 0, table.PolicyUp))
+	ss.srPolicies = append(ss.srPolicies, table.NewSRPolicy(1, "pe01-policy1", []table.Segment{srv6Seg}, netip.MustParseAddr("10.255.0.1"), netip.MustParseAddr("10.255.0.2"), new(uint32(0)), nil, 0, table.PolicyUp))
 
 	policies := ss.SRPolicies()
 	require.Len(t, policies, 1)
@@ -274,7 +300,7 @@ func TestSRPolicyIntent_AttachedOnCreationBySRPID(t *testing.T) {
 	assert.Equal(t, table.TEMetric, policy.CandidatePath.Dynamic.Metric)
 }
 
-func TestUpdateOrCreatePolicy_PreferenceFollowsReport(t *testing.T) {
+func TestUpdateOrCreatePolicy_ColorAndPreferenceFollowReport(t *testing.T) {
 	t.Parallel()
 
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), nil, 0)
@@ -282,18 +308,20 @@ func TestUpdateOrCreatePolicy_PreferenceFollowsReport(t *testing.T) {
 
 	ss.rememberSRPolicyIntent(7, table.CandidatePath{Preference: new(uint32(200)), Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
 
-	require.NoError(t, ss.updateOrCreatePolicy(sr, sr.EroObject.ToSegmentList(), 0, new(uint32(0)), table.PolicyUp))
+	require.NoError(t, ss.updateOrCreatePolicy(sr, sr.EroObject.ToSegmentList(), new(uint32(0)), new(uint32(0)), table.PolicyUp))
 
 	policy, found := ss.SearchSRPolicy(1)
 	require.True(t, found)
+	assert.Equal(t, new(uint32(0)), policy.Color)
 	assert.Equal(t, new(uint32(0)), policy.CandidatePath.Preference)
 	require.NotNil(t, policy.CandidatePath.Dynamic)
 
 	sr.LSPObject.LSPID++
-	require.NoError(t, ss.updateOrCreatePolicy(sr, sr.EroObject.ToSegmentList(), 0, nil, table.PolicyUp))
+	require.NoError(t, ss.updateOrCreatePolicy(sr, sr.EroObject.ToSegmentList(), nil, nil, table.PolicyUp))
 
 	policy, found = ss.SearchSRPolicy(1)
 	require.True(t, found)
+	assert.Nil(t, policy.Color, "a report without a color must not keep the previous value")
 	assert.Nil(t, policy.CandidatePath.Preference, "a report without a preference must not keep the previous value")
 	assert.NotNil(t, policy.CandidatePath.Dynamic)
 }
@@ -449,7 +477,7 @@ func TestSendSRPolicyRequest_ForgetsIntentOnSendFailure(t *testing.T) {
 		SrPolicy: &pb.SRPolicy{
 			PeerAddr:   ss.peerAddr.AsSlice(),
 			Endpoint:   dstAddr.AsSlice(),
-			Color:      100,
+			Color:      new(uint32(100)),
 			PolicyName: testSRPolicyName,
 		},
 	}
@@ -520,7 +548,7 @@ func TestConcurrentSRPolicyRequestsAllocateUniqueSRPIDs(t *testing.T) {
 				Name:          "concurrent-test",
 				Headend:       netip.MustParseAddr("10.255.0.1"),
 				Endpoint:      netip.MustParseAddr("10.255.0.2"),
-				Color:         uint32(i),
+				Color:         new(uint32(i)),
 				CandidatePath: table.CandidatePath{Preference: new(table.DefaultPreference), Dynamic: &table.DynamicPath{Metric: table.TEMetric}},
 			}
 
@@ -612,7 +640,7 @@ func TestPeerOpenDoesNotOverwriteAdvertisedCapabilities(t *testing.T) {
 	sr := newTestStateReport(t, 1, 0)
 	sr.LSPObject.TLVs = append(sr.LSPObject.TLVs, &pcep.Color{Color: 100})
 	color, _ := ss.resolveColorPreference(sr)
-	assert.Equal(t, uint32(100), color, "resolveColorPreference did not detect Color Capability from receivedPccCapabilities")
+	assert.Equal(t, new(uint32(100)), color, "resolveColorPreference did not detect Color Capability from receivedPccCapabilities")
 
 	receivedCap, ok := ss.receivedPccCapabilities[0].(*pcep.StatefulPCECapability)
 	require.True(t, ok)
@@ -883,7 +911,7 @@ var concurrentSendCases = []concurrentSendCase{
 				Name:          "concurrent-send-test",
 				Headend:       netip.MustParseAddr("10.255.0.1"),
 				Endpoint:      netip.MustParseAddr("10.255.0.2"),
-				Color:         uint32(i),
+				Color:         new(uint32(i)),
 				CandidatePath: table.CandidatePath{Preference: new(table.DefaultPreference), Dynamic: &table.DynamicPath{Metric: table.TEMetric}},
 			})
 		},
@@ -1012,8 +1040,8 @@ func TestSearchPlspID_FindsByColorAndEndpoint(t *testing.T) {
 	endpoint := netip.MustParseAddr("10.255.0.2")
 	ss.srPolicies = append(
 		ss.srPolicies,
-		table.NewSRPolicy(1, "pe01-policy1", nil, netip.MustParseAddr("10.255.0.1"), endpoint, 100, nil, 0, table.PolicyUp),
-		table.NewSRPolicy(2, "pe01-policy2", nil, netip.MustParseAddr("10.255.0.1"), netip.MustParseAddr("10.255.0.3"), 200, nil, 0, table.PolicyUp),
+		table.NewSRPolicy(1, "pe01-policy1", nil, netip.MustParseAddr("10.255.0.1"), endpoint, new(uint32(100)), nil, 0, table.PolicyUp),
+		table.NewSRPolicy(2, "pe01-policy2", nil, netip.MustParseAddr("10.255.0.1"), netip.MustParseAddr("10.255.0.3"), new(uint32(200)), nil, 0, table.PolicyUp),
 	)
 
 	plspID, found := ss.SearchPlspID(100, endpoint)
@@ -1028,11 +1056,18 @@ func TestSearchPlspID_NotFoundWhenColorOrEndpointDiffer(t *testing.T) {
 	endpoint := netip.MustParseAddr("10.255.0.2")
 	ss.srPolicies = append(
 		ss.srPolicies,
-		table.NewSRPolicy(1, "pe01-policy1", nil, netip.MustParseAddr("10.255.0.1"), endpoint, 100, nil, 0, table.PolicyUp),
+		table.NewSRPolicy(1, "pe01-policy1", nil, netip.MustParseAddr("10.255.0.1"), endpoint, new(uint32(100)), nil, 0, table.PolicyUp),
 	)
 
 	_, found := ss.SearchPlspID(999, endpoint)
 	assert.False(t, found, "must not match on endpoint alone when the color differs")
+
+	_, found = ss.SearchPlspID(100, netip.MustParseAddr("10.255.0.9"))
+	assert.False(t, found)
+
+	ss.srPolicies = append(ss.srPolicies, table.NewSRPolicy(2, "uncolored", nil, netip.MustParseAddr("10.255.0.1"), endpoint, nil, nil, 0, table.PolicyUp))
+	_, found = ss.SearchPlspID(0, endpoint)
+	assert.False(t, found, "a policy whose color was not reported must not match color 0")
 
 	_, found = ss.SearchPlspID(100, netip.MustParseAddr("10.255.0.9"))
 	assert.False(t, found, "must not match on color alone when the endpoint differs")
@@ -4776,7 +4811,7 @@ func newStoredDynamicSession(t *testing.T, dyn *table.DynamicPath) (*Session, *p
 
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), ted, 0)
 
-	policy := table.NewSRPolicy(1, "pe01-policy1", nil, srcAddr, dstAddr, 0, nil, 0, table.PolicyUp)
+	policy := table.NewSRPolicy(1, "pe01-policy1", nil, srcAddr, dstAddr, new(uint32(0)), nil, 0, table.PolicyUp)
 	policy.CandidatePath = table.CandidatePath{Dynamic: dyn}
 	ss.srPolicies = append(ss.srPolicies, policy)
 
@@ -5065,7 +5100,7 @@ func TestResolveColorPreference_CiscoLegacy(t *testing.T) {
 	sr.VendorInformationObject = vio
 
 	color, preference := ss.resolveColorPreference(sr)
-	assert.Equal(t, uint32(42), color)
+	assert.Equal(t, new(uint32(42)), color)
 	assert.Equal(t, new(uint32(7)), preference)
 }
 
@@ -5083,8 +5118,64 @@ func TestResolveColorPreference_AssociationColorTakesPrecedence(t *testing.T) {
 	}
 
 	color, preference := ss.resolveColorPreference(sr)
-	assert.Equal(t, uint32(55), color, "Association color must take precedence over the LSP color TLV")
+	assert.Equal(t, new(uint32(55)), color, "Association color must take precedence over the LSP color TLV")
 	assert.Equal(t, new(uint32(33)), preference)
+}
+
+func TestResolveColorPreference_ColorAbsence(t *testing.T) {
+	t.Parallel()
+
+	colorCap := []pcep.CapabilityInterface{&pcep.StatefulPCECapability{ColorCapability: true}}
+	juniperAssoc := &pcep.AssociationObject{
+		AssocType: pcep.AssocTypeSRPolicyAssociationJuniper,
+		TLVs:      []pcep.TLVInterface{&pcep.ExtendedAssociationIDIPv4Juniper{Color: 0, Endpoint: netip.MustParseAddr("10.255.0.2")}},
+	}
+
+	tests := map[string]struct {
+		pccType  pcep.PccType
+		peerCaps []pcep.CapabilityInterface
+		assocs   []*pcep.AssociationObject
+		colorTLV *uint32
+		want     *uint32
+	}{
+		"NothingReported":                     {pccType: pcep.RFCCompliant, peerCaps: colorCap, want: nil},
+		"ZeroCOLORTLV":                        {pccType: pcep.RFCCompliant, peerCaps: colorCap, colorTLV: new(uint32(0)), want: new(uint32(0))},
+		"COLORTLVWithoutPeerColorCapability":  {pccType: pcep.RFCCompliant, colorTLV: new(uint32(7)), want: nil},
+		"AssociationColorWinsOverCOLORTLV":    {pccType: pcep.RFCCompliant, peerCaps: colorCap, assocs: []*pcep.AssociationObject{juniperAssoc}, colorTLV: new(uint32(7)), want: new(uint32(0))},
+		"AssociationWithoutColorUsesCOLORTLV": {pccType: pcep.RFCCompliant, peerCaps: colorCap, assocs: []*pcep.AssociationObject{{AssocType: pcep.AssocTypeSRPolicyAssociationJuniper}}, colorTLV: new(uint32(7)), want: new(uint32(7))},
+		"CiscoLegacyWithoutColorSubTLV":       {pccType: pcep.CiscoLegacy, want: nil},
+		"SRPAColorIgnoresCOLORTLV": {
+			pccType: pcep.RFCCompliant, peerCaps: colorCap, colorTLV: new(uint32(7)), want: new(testSRPAColor),
+			assocs: []*pcep.AssociationObject{{
+				AssocType: pcep.AssocTypeSRPolicyAssociation,
+				TLVs:      []pcep.TLVInterface{pcep.NewExtendedAssociationID(testSRPAColor, netip.MustParseAddr("10.255.0.2"))},
+			}},
+		},
+		"SRPAWithoutColorStillIgnoresCOLORTLV": {
+			pccType: pcep.RFCCompliant, peerCaps: colorCap, colorTLV: new(uint32(7)), want: nil,
+			assocs: []*pcep.AssociationObject{{AssocType: pcep.AssocTypeSRPolicyAssociation}},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), nil, 0)
+			ss.pccType = tt.pccType
+			ss.receivedPccCapabilities = tt.peerCaps
+
+			sr := newTestStateReport(t, 1, 0)
+			sr.AssociationObjects = tt.assocs
+			sr.VendorInformationObject = &pcep.VendorInformationObject{EnterpriseNumber: pcep.EnterpriseNumberCisco}
+
+			if tt.colorTLV != nil {
+				sr.LSPObject.TLVs = append(sr.LSPObject.TLVs, &pcep.Color{Color: *tt.colorTLV})
+			}
+
+			color, _ := ss.resolveColorPreference(sr)
+			assert.Equal(t, tt.want, color)
+		})
+	}
 }
 
 func TestResolveColorPreference_PreferenceAbsence(t *testing.T) {
@@ -5190,7 +5281,7 @@ func TestUpdateOrCreatePolicy_SrcAddrFallsBackToAssociationSrc(t *testing.T) {
 	sr.LSPObject.SrcAddr = netip.Addr{}
 	sr.AssociationObjects[0].AssocSrc = netip.MustParseAddr("192.0.2.9")
 
-	require.NoError(t, ss.updateOrCreatePolicy(sr, sr.EroObject.ToSegmentList(), 0, nil, table.PolicyUp))
+	require.NoError(t, ss.updateOrCreatePolicy(sr, sr.EroObject.ToSegmentList(), new(uint32(0)), nil, table.PolicyUp))
 
 	policy, found := ss.SearchSRPolicy(1)
 	require.True(t, found)
@@ -5205,7 +5296,7 @@ func TestUpdateOrCreatePolicy_InvalidSrcAddr(t *testing.T) {
 	sr.LSPObject.SrcAddr = netip.Addr{}
 	sr.AssociationObjects[0].AssocSrc = netip.Addr{}
 
-	err := ss.updateOrCreatePolicy(sr, sr.EroObject.ToSegmentList(), 0, nil, table.PolicyUp)
+	err := ss.updateOrCreatePolicy(sr, sr.EroObject.ToSegmentList(), new(uint32(0)), nil, table.PolicyUp)
 	assert.Error(t, err)
 }
 
@@ -5219,7 +5310,7 @@ func TestUpdateOrCreatePolicy_DstAddrFallsBackToAssociationEndpoint(t *testing.T
 		pcep.NewExtendedAssociationID(0, netip.MustParseAddr("192.0.2.20")),
 	}
 
-	require.NoError(t, ss.updateOrCreatePolicy(sr, sr.EroObject.ToSegmentList(), 0, nil, table.PolicyUp))
+	require.NoError(t, ss.updateOrCreatePolicy(sr, sr.EroObject.ToSegmentList(), new(uint32(0)), nil, table.PolicyUp))
 
 	policy, found := ss.SearchSRPolicy(1)
 	require.True(t, found)
@@ -5234,7 +5325,7 @@ func TestUpdateOrCreatePolicy_InvalidDstAddr(t *testing.T) {
 	sr.LSPObject.DstAddr = netip.Addr{}
 	sr.AssociationObjects[0].TLVs = nil
 
-	err := ss.updateOrCreatePolicy(sr, sr.EroObject.ToSegmentList(), 0, nil, table.PolicyUp)
+	err := ss.updateOrCreatePolicy(sr, sr.EroObject.ToSegmentList(), new(uint32(0)), nil, table.PolicyUp)
 	assert.Error(t, err)
 }
 
@@ -5257,16 +5348,16 @@ func TestUpdateOrCreatePolicy_StaleLSPIDIsIgnored(t *testing.T) {
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), nil, 0)
 	sr := newTestStateReport(t, 1, 0)
 	sr.LSPObject.LSPID = 5
-	require.NoError(t, ss.updateOrCreatePolicy(sr, sr.EroObject.ToSegmentList(), 10, new(uint32(20)), table.PolicyUp))
+	require.NoError(t, ss.updateOrCreatePolicy(sr, sr.EroObject.ToSegmentList(), new(uint32(10)), new(uint32(20)), table.PolicyUp))
 
 	stale := sr
 	stale.LSPObject.LSPID = 3
-	require.NoError(t, ss.updateOrCreatePolicy(stale, stale.EroObject.ToSegmentList(), 999, new(uint32(999)), table.PolicyDown))
+	require.NoError(t, ss.updateOrCreatePolicy(stale, stale.EroObject.ToSegmentList(), new(uint32(999)), new(uint32(999)), table.PolicyDown))
 
 	policy, found := ss.SearchSRPolicy(1)
 	require.True(t, found)
 	assert.Equal(t, uint16(5), policy.LSPID, "a stale LSP-ID report must not overwrite newer state")
-	assert.Equal(t, uint32(10), policy.Color)
+	assert.Equal(t, new(uint32(10)), policy.Color)
 	assert.Equal(t, table.PolicyUp, policy.State)
 }
 
@@ -5533,6 +5624,7 @@ func TestSessionStats_SendCountersIncrementOnSuccess(t *testing.T) {
 		Name:          "stats-test",
 		Headend:       netip.MustParseAddr("10.255.0.1"),
 		Endpoint:      netip.MustParseAddr("10.255.0.2"),
+		Color:         new(uint32(100)),
 		CandidatePath: table.CandidatePath{Preference: new(table.DefaultPreference), Dynamic: &table.DynamicPath{Metric: table.TEMetric}},
 	}, false))
 	require.NoError(t, readPCEPMessage(client))
@@ -5843,7 +5935,7 @@ func TestHandleStateReport_UnsupportedAssocTypeIsIgnoredForSRPolicySemantics(t *
 
 	policy, found := ss.SearchSRPolicy(sr.LSPObject.PlspID)
 	require.True(t, found)
-	assert.Equal(t, uint32(55), policy.Color)
+	assert.Equal(t, new(uint32(55)), policy.Color)
 	assert.Equal(t, new(uint32(33)), policy.CandidatePath.Preference)
 	assert.Equal(t, netip.MustParseAddr("192.0.2.1"), policy.Headend)
 	assert.Equal(t, netip.MustParseAddr("192.0.2.2"), policy.Endpoint)
@@ -5887,6 +5979,71 @@ func TestHandleStateReport_SupportedAssocTypesSendNoPCErr(t *testing.T) {
 
 			require.NoError(t, ss.handleStateReport(sr, pcep.NewPCRptMessage()))
 			assert.Equal(t, uint64(0), ss.Stats().PCErrSent)
+		})
+	}
+}
+
+// Vendor-specific encodings preserve color 0; RFC 9862 §4.4 rejection applies only to SRPAs.
+func TestHandleStateReport_VendorZeroColorKeptAsReported(t *testing.T) {
+	t.Parallel()
+
+	endpoint := netip.MustParseAddr("10.255.0.2")
+
+	tests := map[string]struct {
+		pccType pcep.PccType
+		modify  func(t *testing.T, sr *pcep.StateReport)
+	}{
+		"JuniperLegacyAssociation": {
+			pccType: pcep.RFCCompliant,
+			modify: func(_ *testing.T, sr *pcep.StateReport) {
+				sr.AssociationObjects = []*pcep.AssociationObject{{
+					AssocType: pcep.AssocTypeSRPolicyAssociationJuniper,
+					AssocSrc:  sr.LSPObject.SrcAddr,
+					TLVs:      []pcep.TLVInterface{&pcep.ExtendedAssociationIDIPv4Juniper{Color: 0, Endpoint: endpoint}},
+				}}
+			},
+		},
+		"CiscoLegacyAssociation": {
+			pccType: pcep.RFCCompliant,
+			modify: func(_ *testing.T, sr *pcep.StateReport) {
+				sr.AssociationObjects = []*pcep.AssociationObject{{
+					AssocType: pcep.AssocTypeSRPolicyAssociationCisco,
+					AssocSrc:  sr.LSPObject.SrcAddr,
+					TLVs:      []pcep.TLVInterface{pcep.NewExtendedAssociationID(0, endpoint)},
+				}}
+			},
+		},
+		"CiscoVendorInformationObject": {
+			pccType: pcep.CiscoLegacy,
+			modify: func(t *testing.T, sr *pcep.StateReport) {
+				t.Helper()
+
+				vio, err := pcep.NewVendorInformationObject(pcep.CiscoLegacy, 0, 7)
+				require.NoError(t, err)
+
+				sr.AssociationObjects = nil
+				sr.VendorInformationObject = vio
+			},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			server, _ := newTCPConnPair(t)
+
+			ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), server, logger.NewNop(), nil, 0)
+			ss.pccType = tt.pccType
+
+			sr := newTestStateReport(t, 1, 0)
+			tt.modify(t, sr)
+
+			require.NoError(t, ss.handleStateReport(sr, pcep.NewPCRptMessage()))
+			assert.Equal(t, uint64(0), ss.Stats().PCErrSent)
+
+			policy, found := ss.SearchSRPolicy(1)
+			require.True(t, found)
+			assert.Equal(t, new(uint32(0)), policy.Color)
 		})
 	}
 }

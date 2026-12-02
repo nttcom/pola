@@ -54,7 +54,9 @@ Pola does not send BANDWIDTH, METRIC, LSPA, SRPOLICY-POL-NAME, or SRPOLICY-CPATH
 Pola advertises both color and SR Policy Association capabilities and sets up only SR Paths, so it does not send the COLOR TLV (RFC 9863 Section 2).
 
 Pola still advertises color capability. It reads the COLOR TLV in PCRpt only if the PCC advertised color capability and Pola does not use the legacy Cisco encoding for the PCC.
-If a PCRpt carries an SR Policy Association, its color takes precedence over the COLOR TLV.
+If a PCRpt carries an SR Policy Association, the COLOR TLV is ignored and the color comes from the association (RFC 9863 Section 2).
+For vendor associations, Pola uses the association color when present and falls back to the COLOR TLV otherwise.
+RFC 9863 Section 3.2 permits a COLOR TLV value of `0`. If no color is reported, the color is unset.
 
 Impact on PCCs:
 
@@ -95,6 +97,7 @@ For LSPs initiated by Pola, the identifier is derived from the headend, color, a
 
 When Pola does not use the RFC 9862 encoding, it uses the vendor-specific encoding for the PCC's association type.
 The SR Policy Association validation above does not apply to vendor association types.
+No RFC defines how these encodings handle a color of `0`. Pola reports such a color as `0`; it neither ignores nor rejects it. This is Pola's handling of vendor-specific encodings, not an exception to RFC 9256, which defines the SR Policy color as non-zero.
 
 | PCC association type | Encoding Pola sends | Color and preference Pola reads |
 | ----------------------- | ------------------- | ------------------------------- |

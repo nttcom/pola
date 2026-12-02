@@ -118,7 +118,7 @@ Session: 10.0.255.1 (State: up, LSP-DB Sync: finished)
     Type: explicit
     SrcAddr: 10.0.255.1
     DstAddr: 10.255.0.3
-    Color: 0
+    Color: -
     Preference: -
     SegmentList: 16002 (local=10.255.0.2) -> 16004 (local=10.255.0.4) -> 16003 (local=10.255.0.3)
 

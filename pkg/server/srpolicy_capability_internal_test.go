@@ -175,7 +175,7 @@ func TestSendPCInitiate_WireEncodingFollowsNegotiatedCapabilities(t *testing.T) 
 				Name:          "pe01-policy1",
 				Headend:       netip.MustParseAddr("10.255.0.1"),
 				Endpoint:      netip.MustParseAddr("10.255.0.2"),
-				Color:         color,
+				Color:         new(uint32(color)),
 				SegmentList:   []table.Segment{table.NewSegmentSRMPLS(16002)},
 				CandidatePath: table.CandidatePath{Preference: new(uint32(200))},
 			}))
@@ -225,7 +225,7 @@ func TestSendPCInitiate_DeleteCarriesNoColorTLV(t *testing.T) {
 	ss.commitPeerOpen(OpenParams{SessionID: 1, Keepalive: 30, DeadTimer: 120}, pcep.RFCCompliant, peerCaps)
 
 	require.NoError(t, ss.RequestSRPolicyDeleted(table.SRPolicy{
-		Name: "pe01-policy1", PlspID: 3, Color: 100, SegmentList: []table.Segment{table.NewSegmentSRMPLS(16002)},
+		Name: "pe01-policy1", PlspID: 3, Color: new(uint32(100)), SegmentList: []table.Segment{table.NewSegmentSRMPLS(16002)},
 	}))
 
 	msgType, body := readRawPCEPMessage(t, client)
@@ -412,7 +412,7 @@ func TestReceivePCEPMessage_AcceptedAssociations(t *testing.T) {
 
 			policy, found := ss.SearchSRPolicy(9)
 			require.True(t, found, "the report must be registered")
-			assert.Equal(t, uint32(55), policy.Color, "the association color takes precedence")
+			assert.Equal(t, new(uint32(55)), policy.Color, "the association color takes precedence")
 			assert.Equal(t, new(uint32(33)), policy.CandidatePath.Preference)
 		})
 	}

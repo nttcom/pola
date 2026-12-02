@@ -649,7 +649,7 @@ func convertSRPolicy(p *pb.SRPolicy) (table.SRPolicy, error) {
 		Endpoint:         endpoint,
 		HeadendRouterID:  p.GetHeadendRouterId(),
 		EndpointRouterID: p.GetEndpointRouterId(),
-		Color:            p.GetColor(),
+		Color:            p.Color,
 		CandidatePath:    candidatePath,
 		LSPID:            lspID,
 		State:            policyStateFromPB(p.GetState()),

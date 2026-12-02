@@ -341,7 +341,7 @@ func TestBuildCreateSRPolicyRequest(t *testing.T) {
 			PeerAddr:   netip.MustParseAddr(testPeerAddr1).AsSlice(),
 			Headend:    netip.MustParseAddr(testPeerAddr1).AsSlice(),
 			Endpoint:   netip.MustParseAddr(testPeerAddr2).AsSlice(),
-			Color:      100,
+			Color:      new(uint32(100)),
 			PolicyName: testPolicyName,
 			CandidatePath: &pb.CandidatePath{
 				Preference: proto.Uint32(200),
@@ -379,7 +379,7 @@ func TestBuildCreateSRPolicyRequest(t *testing.T) {
 			PeerAddr:         netip.MustParseAddr(testPeerAddr1).AsSlice(),
 			HeadendRouterId:  testRouterID1,
 			EndpointRouterId: testRouterID2,
-			Color:            100,
+			Color:            new(uint32(100)),
 			PolicyName:       testPolicyName,
 			CandidatePath: &pb.CandidatePath{
 				Path: &pb.CandidatePath_Dynamic{Dynamic: &pb.DynamicPath{

@@ -59,8 +59,9 @@ type SRPolicy struct {
 	// Headend and Endpoint identify the policy (RFC 9256 §2.1).
 	Headend  netip.Addr `json:"headend"`
 	Endpoint netip.Addr `json:"endpoint"`
-	Color    uint32     `json:"color"`
-	Name     string     `json:"policyName"`
+	// Color is nil if not reported by the PCC; RFC 9863 allows a value of 0.
+	Color *uint32 `json:"color,omitempty"`
+	Name  string  `json:"policyName"`
 
 	// Router IDs are populated for display when resolvable from the TED.
 	HeadendRouterID  string `json:"headendRouterId,omitempty"`
@@ -84,7 +85,7 @@ func NewSRPolicy(
 	segmentList []Segment,
 	headend netip.Addr,
 	endpoint netip.Addr,
-	color uint32,
+	color *uint32,
 	preference *uint32,
 	lspID uint16,
 	state PolicyState,
@@ -107,7 +108,6 @@ func NewSRPolicy(
 // PolicyDiff contains SR Policy parameters that can be changed.
 type PolicyDiff struct {
 	Name        *string
-	Color       *uint32
 	SegmentList []Segment
 	LSPID       uint16
 	State       PolicyState
@@ -120,10 +120,6 @@ func (p *SRPolicy) Update(df PolicyDiff) {
 	p.LSPID = df.LSPID
 	if df.Name != nil {
 		p.Name = *df.Name
-	}
-
-	if df.Color != nil {
-		p.Color = *df.Color
 	}
 
 	if df.SegmentList != nil {

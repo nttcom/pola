@@ -106,7 +106,9 @@ message SRPolicy {
   // Only valid with the router ID form.
   AddressFamily endpoint_family = 18;
 
-  uint32 color = 6;
+  // In requests, required and must be non-zero (RFC 9256 §2.1).
+  // In responses, unset means the PCC did not report a color.
+  optional uint32 color = 6;
   string policy_name = 8;
 
   CandidatePath candidate_path = 19;

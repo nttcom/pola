@@ -228,7 +228,7 @@ func TestShowSRPolicyList(t *testing.T) {
 						HeadendRouterId:  testRouterID1,
 						Endpoint:         netip.MustParseAddr(testPeerAddr2).AsSlice(),
 						EndpointRouterId: testRouterID2,
-						Color:            100,
+						Color:            new(uint32(100)),
 						CandidatePath: &pb.CandidatePath{
 							Preference: proto.Uint32(200),
 							Path:       &pb.CandidatePath_Dynamic{Dynamic: &pb.DynamicPath{Metric: pb.MetricType_METRIC_TYPE_TE}},
@@ -268,7 +268,7 @@ func TestShowSRPolicyList(t *testing.T) {
 			"    State: \n" +
 			"    Headend: 192.0.2.3\n" +
 			"    Endpoint: 192.0.2.4\n" +
-			"    Color: 0\n" +
+			"    Color: -\n" +
 			"    Preference: -\n" +
 			"    SegmentList: None\n"
 		assert.Equal(t, want, out.String())
@@ -365,6 +365,7 @@ func TestShowSRPolicyList(t *testing.T) {
 					PolicyName:    testPolicyName,
 					Headend:       netip.MustParseAddr(testPeerAddr1).AsSlice(),
 					Endpoint:      netip.MustParseAddr(testPeerAddr2).AsSlice(),
+					Color:         proto.Uint32(0),
 					CandidatePath: &pb.CandidatePath{Preference: proto.Uint32(0)},
 				}},
 			}},
@@ -385,7 +386,6 @@ func TestShowSRPolicyList(t *testing.T) {
 				"segmentList": [],
 				"headend": "192.0.2.1",
 				"endpoint": "192.0.2.2",
-				"color": 0,
 				"candidatePath": {}
 			}, {
 				"policyName": "pol1",

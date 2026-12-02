@@ -2458,39 +2458,37 @@ func (ss *Session) RegisterSRPolicy(sr *pcep.StateReport) error {
 }
 
 // resolveColorPreference returns the color and preference for the SR Policy.
-// A nil preference means the PCC did not report one.
-func (ss *Session) resolveColorPreference(sr *pcep.StateReport) (color uint32, preference *uint32) {
+// A nil color or preference means the PCC did not report one.
+func (ss *Session) resolveColorPreference(sr *pcep.StateReport) (color, preference *uint32) {
 	if ss.srPolicyEncoding() == pcep.CiscoLegacy {
-		color = sr.VendorInformationObject.Color()
-		if p, ok := sr.VendorInformationObject.Preference(); ok {
-			preference = &p
-		}
-	} else {
-		hasColor := false
+		return reportedValue(sr.VendorInformationObject.Color()), reportedValue(sr.VendorInformationObject.Preference())
+	}
 
-		for _, capability := range ss.receivedPccCapabilities {
-			if c, ok := capability.(*pcep.StatefulPCECapability); ok && c.ColorCapability {
-				hasColor = true
-				break
-			}
-		}
+	assoc := srPolicyAssociation(sr)
+	if assoc != nil {
+		color = reportedValue(assoc.Color())
+		preference = associationPreference(assoc)
 
-		var assocColor uint32
-		if assoc := srPolicyAssociation(sr); assoc != nil {
-			assocColor = assoc.Color()
-			preference = associationPreference(assoc)
-		}
-
-		// SR Policy Association color takes precedence.
-		switch {
-		case assocColor != 0:
-			color = assocColor
-		case hasColor:
-			color = sr.LSPObject.Color()
+		// RFC 9863 §2 requires ignoring the COLOR TLV when an SR Policy Association is present.
+		if assoc.AssocType == pcep.AssocTypeSRPolicyAssociation {
+			return color, preference
 		}
 	}
 
+	// For vendor associations, prefer the association color over the COLOR TLV.
+	if color == nil && pcep.HasColorCapability(ss.receivedPccCapabilities) {
+		color = reportedValue(sr.LSPObject.Color())
+	}
+
 	return color, preference
+}
+
+func reportedValue(v uint32, ok bool) *uint32 {
+	if !ok {
+		return nil
+	}
+
+	return &v
 }
 
 // RFC 9862 §4.5.4 specifies a default preference of 100 for an absent SRPA preference;
@@ -2536,7 +2534,7 @@ func validateSegmentList(sr *pcep.StateReport) ([]table.Segment, error) {
 }
 
 // updateOrCreatePolicy updates an existing SR Policy or creates a new one.
-func (ss *Session) updateOrCreatePolicy(sr *pcep.StateReport, segmentList []table.Segment, color uint32, preference *uint32, state table.PolicyState) error {
+func (ss *Session) updateOrCreatePolicy(sr *pcep.StateReport, segmentList []table.Segment, color, preference *uint32, state table.PolicyState) error {
 	lspID := sr.LSPObject.LSPID
 
 	ss.srPoliciesMu.Lock()
@@ -2547,7 +2545,6 @@ func (ss *Session) updateOrCreatePolicy(sr *pcep.StateReport, segmentList []tabl
 		if p.LSPID <= lspID {
 			p.Update(table.PolicyDiff{
 				Name:        &sr.LSPObject.Name,
-				Color:       &color,
 				SegmentList: segmentList,
 				LSPID:       lspID,
 				State:       state,
@@ -2557,6 +2554,7 @@ func (ss *Session) updateOrCreatePolicy(sr *pcep.StateReport, segmentList []tabl
 				p.CandidatePath = intent.candidatePath
 			}
 
+			p.Color = color
 			p.CandidatePath.Preference = preference
 		}
 
@@ -2652,7 +2650,7 @@ func (ss *Session) SearchPlspID(color uint32, endpoint netip.Addr) (uint32, bool
 	defer ss.srPoliciesMu.RUnlock()
 
 	for _, v := range ss.srPolicies {
-		if v.Color == color && v.Endpoint == endpoint {
+		if v.Color != nil && *v.Color == color && v.Endpoint == endpoint {
 			return v.PlspID, true
 		}
 	}
@@ -2669,7 +2667,10 @@ func (ss *Session) SRPolicies() []*table.SRPolicy {
 	for i, p := range ss.srPolicies {
 		clone := *p
 
+		clone.Color = cloneUint32Ptr(p.Color)
+		clone.CandidatePath.Preference = cloneUint32Ptr(p.CandidatePath.Preference)
 		clone.SegmentList = slices.Clone(p.SegmentList)
+
 		for j, seg := range clone.SegmentList {
 			if srv6, ok := seg.(table.SegmentSRv6); ok {
 				srv6.Structure = srv6.Structure.Clone()
@@ -2681,6 +2682,16 @@ func (ss *Session) SRPolicies() []*table.SRPolicy {
 	}
 
 	return policies
+}
+
+func cloneUint32Ptr(v *uint32) *uint32 {
+	if v == nil {
+		return nil
+	}
+
+	c := *v
+
+	return &c
 }
 
 func (ss *Session) localAddr() netip.Addr {

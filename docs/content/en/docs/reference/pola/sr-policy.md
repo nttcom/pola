@@ -82,6 +82,7 @@ With `-j`:
 - `segmentList` is the segment list currently signaled. For an explicit candidate path, `candidatePath.explicit.segmentList` repeats it.
 - A dynamic candidate path appears as `candidatePath.dynamic`, with `metric`, `plane` (`family`, `dataPlane`), and optional `waypoints`. The text output's `UnderlayFamily` and `DataPlane` correspond to `plane.family` and `plane.dataPlane`.
 - `plspId`, `lspId`, and the router IDs are omitted when they are zero or unknown. `state` is omitted when unspecified; otherwise, it is `down`, `up`, or `active` based on the LSP object's O flag, or `unknown` for other values.
+- `Color` shows the PCC-reported value, or `-` in text output (omitted from JSON) if unavailable. A reported `0` is shown as `0`.
 - `Preference` shows the PCC-reported value, or `-` in text output (omitted from JSON) if unavailable. An absent preference TLV in an SR Policy Association defaults to `100` (RFC 9862 Section 4.5.4).
 - A policy appears after the PCC first reports it.
 

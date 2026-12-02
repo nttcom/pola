@@ -294,7 +294,7 @@ func buildCreateSRPolicyRequest(input inputFormat, noSIDValidate bool) (*pb.Crea
 
 	srPolicy := &pb.SRPolicy{
 		PeerAddr:      input.SRPolicy.PCEPSessionAddr.AsSlice(),
-		Color:         input.SRPolicy.Color,
+		Color:         new(input.SRPolicy.Color),
 		PolicyName:    input.SRPolicy.Name,
 		CandidatePath: candidatePath,
 	}

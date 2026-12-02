@@ -618,7 +618,7 @@ func sendSRPolicyRequest(s *APIServer, input *pb.CreateSRPolicyRequest, path res
 		SegmentList:   path.SegmentList,
 		Headend:       path.Headend,
 		Endpoint:      path.Endpoint,
-		Color:         inputSRPolicy.GetColor(),
+		Color:         new(inputSRPolicy.GetColor()),
 		CandidatePath: path.CandidatePath,
 	}
 
@@ -776,7 +776,6 @@ func (s *APIServer) DeleteSRPolicy(_ context.Context, input *pb.DeleteSRPolicyRe
 		Name:        inputSRPolicy.GetPolicyName(),
 		SegmentList: segmentList,
 		Endpoint:    endpoint,
-		Color:       inputSRPolicy.GetColor(),
 	}
 
 	id, exists := pcepSession.SearchPlspID(inputSRPolicy.GetColor(), endpoint)
@@ -895,14 +894,27 @@ const (
 	ValidationDelete ValidationKind = "Delete"
 )
 
+// validateColorInput rejects unset and zero colors (RFC 9256 §2.1).
+func validateColorInput(policy *pb.SRPolicy) error {
+	if policy.Color == nil {
+		return errors.New("policy.Color must be set")
+	}
+
+	if policy.GetColor() == 0 {
+		return errors.New("policy.Color must not be zero")
+	}
+
+	return nil
+}
+
 var validator = map[ValidationKind]func(policy *pb.SRPolicy, asn uint32) error{
 	ValidationAdd: func(policy *pb.SRPolicy, asn uint32) error {
 		if policy.PeerAddr == nil {
 			return errors.New("policy.PeerAddr must not be nil")
 		}
 
-		if policy.GetColor() == 0 {
-			return errors.New("policy.Color must not be zero")
+		if err := validateColorInput(policy); err != nil {
+			return err
 		}
 
 		if err := validateEndpointSpecInput(policy); err != nil {
@@ -926,8 +938,8 @@ var validator = map[ValidationKind]func(policy *pb.SRPolicy, asn uint32) error{
 			return errors.New("policy.PeerAddr must not be nil")
 		}
 
-		if policy.GetColor() == 0 {
-			return errors.New("policy.Color must not be zero")
+		if err := validateColorInput(policy); err != nil {
+			return err
 		}
 
 		if len(policy.GetEndpoint()) == 0 {

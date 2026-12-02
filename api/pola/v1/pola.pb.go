@@ -903,13 +903,15 @@ type SRPolicy struct {
 	// If unspecified, use the single shared loopback family. If both IPv4 and
 	// IPv6 are shared, use the underlay family to disambiguate; otherwise reject.
 	// Only valid with the router ID form.
-	EndpointFamily AddressFamily  `protobuf:"varint,18,opt,name=endpoint_family,json=endpointFamily,proto3,enum=api.pola.v1.AddressFamily" json:"endpoint_family,omitempty"`
-	Color          uint32         `protobuf:"varint,6,opt,name=color,proto3" json:"color,omitempty"`
-	PolicyName     string         `protobuf:"bytes,8,opt,name=policy_name,json=policyName,proto3" json:"policy_name,omitempty"`
-	CandidatePath  *CandidatePath `protobuf:"bytes,19,opt,name=candidate_path,json=candidatePath,proto3" json:"candidate_path,omitempty"`
-	PlspId         uint32         `protobuf:"varint,13,opt,name=plsp_id,json=plspId,proto3" json:"plsp_id,omitempty"`
-	LspId          uint32         `protobuf:"varint,14,opt,name=lsp_id,json=lspId,proto3" json:"lsp_id,omitempty"`
-	State          SRPolicyState  `protobuf:"varint,15,opt,name=state,proto3,enum=api.pola.v1.SRPolicyState" json:"state,omitempty"`
+	EndpointFamily AddressFamily `protobuf:"varint,18,opt,name=endpoint_family,json=endpointFamily,proto3,enum=api.pola.v1.AddressFamily" json:"endpoint_family,omitempty"`
+	// In requests, required and must be non-zero (RFC 9256 §2.1).
+	// In responses, unset means the PCC did not report a color.
+	Color         *uint32        `protobuf:"varint,6,opt,name=color,proto3,oneof" json:"color,omitempty"`
+	PolicyName    string         `protobuf:"bytes,8,opt,name=policy_name,json=policyName,proto3" json:"policy_name,omitempty"`
+	CandidatePath *CandidatePath `protobuf:"bytes,19,opt,name=candidate_path,json=candidatePath,proto3" json:"candidate_path,omitempty"`
+	PlspId        uint32         `protobuf:"varint,13,opt,name=plsp_id,json=plspId,proto3" json:"plsp_id,omitempty"`
+	LspId         uint32         `protobuf:"varint,14,opt,name=lsp_id,json=lspId,proto3" json:"lsp_id,omitempty"`
+	State         SRPolicyState  `protobuf:"varint,15,opt,name=state,proto3,enum=api.pola.v1.SRPolicyState" json:"state,omitempty"`
 	// Currently signaled segment list reported by the PCE, not request input.
 	SegmentList   []*Segment `protobuf:"bytes,20,rep,name=segment_list,json=segmentList,proto3" json:"segment_list,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -989,8 +991,8 @@ func (x *SRPolicy) GetEndpointFamily() AddressFamily {
 }
 
 func (x *SRPolicy) GetColor() uint32 {
-	if x != nil {
-		return x.Color
+	if x != nil && x.Color != nil {
+		return *x.Color
 	}
 	return 0
 }
@@ -3685,22 +3687,23 @@ const file_api_pola_v1_pola_proto_rawDesc = "" +
 	"\adynamic\x18\x02 \x01(\v2\x18.api.pola.v1.DynamicPathH\x00R\adynamic\x127\n" +
 	"\bexplicit\x18\x03 \x01(\v2\x19.api.pola.v1.ExplicitPathH\x00R\bexplicitB\x06\n" +
 	"\x04pathB\r\n" +
-	"\v_preference\"\xfd\x04\n" +
+	"\v_preference\"\x8c\x05\n" +
 	"\bSRPolicy\x12\x1b\n" +
 	"\tpeer_addr\x18\x01 \x01(\fR\bpeerAddr\x12\x18\n" +
 	"\aheadend\x18\x02 \x01(\fR\aheadend\x12\x1a\n" +
 	"\bendpoint\x18\x03 \x01(\fR\bendpoint\x12*\n" +
 	"\x11headend_router_id\x18\x04 \x01(\tR\x0fheadendRouterId\x12,\n" +
 	"\x12endpoint_router_id\x18\x05 \x01(\tR\x10endpointRouterId\x12C\n" +
-	"\x0fendpoint_family\x18\x12 \x01(\x0e2\x1a.api.pola.v1.AddressFamilyR\x0eendpointFamily\x12\x14\n" +
-	"\x05color\x18\x06 \x01(\rR\x05color\x12\x1f\n" +
+	"\x0fendpoint_family\x18\x12 \x01(\x0e2\x1a.api.pola.v1.AddressFamilyR\x0eendpointFamily\x12\x19\n" +
+	"\x05color\x18\x06 \x01(\rH\x00R\x05color\x88\x01\x01\x12\x1f\n" +
 	"\vpolicy_name\x18\b \x01(\tR\n" +
 	"policyName\x12A\n" +
 	"\x0ecandidate_path\x18\x13 \x01(\v2\x1a.api.pola.v1.CandidatePathR\rcandidatePath\x12\x17\n" +
 	"\aplsp_id\x18\r \x01(\rR\x06plspId\x12\x15\n" +
 	"\x06lsp_id\x18\x0e \x01(\rR\x05lspId\x120\n" +
 	"\x05state\x18\x0f \x01(\x0e2\x1a.api.pola.v1.SRPolicyStateR\x05state\x127\n" +
-	"\fsegment_list\x18\x14 \x03(\v2\x14.api.pola.v1.SegmentR\vsegmentListJ\x04\b\a\x10\bJ\x04\b\t\x10\n" +
+	"\fsegment_list\x18\x14 \x03(\v2\x14.api.pola.v1.SegmentR\vsegmentListB\b\n" +
+	"\x06_colorJ\x04\b\a\x10\bJ\x04\b\t\x10\n" +
 	"J\x04\b\n" +
 	"\x10\vJ\x04\b\v\x10\fJ\x04\b\f\x10\rJ\x04\b\x10\x10\x11J\x04\b\x11\x10\x12R\n" +
 	"preferenceR\x04typeR\x06metricR\twaypointsR\x0funderlay_familyR\n" +
@@ -4137,6 +4140,7 @@ func file_api_pola_v1_pola_proto_init() {
 		(*CandidatePath_Dynamic)(nil),
 		(*CandidatePath_Explicit)(nil),
 	}
+	file_api_pola_v1_pola_proto_msgTypes[5].OneofWrappers = []any{}
 	file_api_pola_v1_pola_proto_msgTypes[11].OneofWrappers = []any{}
 	file_api_pola_v1_pola_proto_msgTypes[20].OneofWrappers = []any{
 		(*Capability_Stateful)(nil),

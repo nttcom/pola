@@ -15,6 +15,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/proto"
 
 	pb "github.com/nttcom/pola/api/pola/v1"
 )
@@ -47,7 +48,7 @@ func main() {
 		SrPolicy: &pb.SRPolicy{
 			PeerAddr:   ssAddr.AsSlice(),
 			Endpoint:   endpoint.AsSlice(),
-			Color:      100,
+			Color:      proto.Uint32(100),
 			PolicyName: "sample-name",
 		},
 	})
