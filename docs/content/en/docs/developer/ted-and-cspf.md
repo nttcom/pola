@@ -45,7 +45,7 @@ A request specifies the source and destination router IDs, plane, metric, and op
 
 - Node SID selection:
   - SR-MPLS: the first Prefix-SID matching the plane's algorithm and address family.
-  - SRv6: the first SRv6 SID matching the plane's algorithm.
+  - SRv6: the first End or uN SID matching the plane's algorithm, falling back to the first matching SID.
   - "First" follows GoBGP's element order.
 - For algorithm 0, computation fails if any usable link leaving a settled node lacks the requested metric, or if its neighbor has no node SID. These checks apply even when the link or neighbor is not on the resulting path. A TE, delay, or `min-delay` value of `0` is treated as missing.
 - Equal-cost paths may be resolved nondeterministically: the next node is selected by iterating a Go map, and a predecessor is replaced only when a strictly lower cost is found.
