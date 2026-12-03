@@ -732,6 +732,18 @@ func TestWithLooseSourceRouting(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []table.Segment{srv6DefaultSeg("2001:db8:2::"), srv6DefaultSeg("2001:db8:3::")}, got)
 
+		waypoints := []table.Waypoint{{RouterID: "W3", SID: "2001:db8:2:b::"}}
+		got, err = cspf.Compute(ted, cspf.Request{Src: "S3", Dst: "D3", Waypoints: waypoints, Plane: scopeV6SRv6, Metric: table.IGPMetric})
+		require.NoError(t, err)
+		assert.Equal(t, []table.Segment{
+			table.SegmentSRv6{
+				Sid:       table.SRv6SID(netip.MustParseAddr("2001:db8:2:b::")),
+				LocalAddr: netip.MustParseAddr("2001:db8:2::"),
+				Behavior:  table.BehaviorOpaque,
+				Structure: &table.SIDStructure{LocalBlock: 32, LocalNode: 16, LocalFunc: 16},
+			},
+			srv6DefaultSeg("2001:db8:3::"),
+		}, got)
 	})
 
 	t.Run("an explicit SR-MPLS waypoint SID that differs from the node's default is kept as a separate segment", func(t *testing.T) {
