@@ -688,7 +688,7 @@ func TestWithLooseSourceRouting(t *testing.T) {
 		assert.Equal(t, fullChainSegs, got)
 	})
 
-	t.Run("an explicit waypoint SID that differs from the node's default is kept as a separate segment", func(t *testing.T) {
+	t.Run("an explicit SRv6 waypoint SID replaces the waypoint's node segment", func(t *testing.T) {
 		t.Parallel()
 
 		s2, w, d2 := srv6Node("S2", "2001:db8::1"), srv6Node("W", "2001:db8::2"), srv6Node("D2", "2001:db8::3")
@@ -701,7 +701,6 @@ func TestWithLooseSourceRouting(t *testing.T) {
 		require.NoError(t, err)
 
 		want := []table.Segment{
-			srv6DefaultSeg("2001:db8::2"),
 			table.SegmentSRv6{
 				Sid:       table.SRv6SID(netip.MustParseAddr("2001:db8::2ff")),
 				LocalAddr: netip.MustParseAddr("2001:db8::2"),

@@ -227,6 +227,11 @@ func buildSectionSegments(
 
 	sectionSegs = removeDuplicateFirst(fullList, sectionSegs)
 
+	// Remove the waypoint's node segment when an explicit SRv6 SID is specified.
+	if wp.SID != "" && p.plane.DataPlane == table.DPSRv6 && len(sectionSegs) > 0 {
+		sectionSegs = sectionSegs[:len(sectionSegs)-1]
+	}
+
 	// The spf call above guarantees the node exists in the TED.
 	node, _ := nodeInTED(ted.Nodes, wp.RouterID)
 
