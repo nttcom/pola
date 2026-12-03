@@ -488,6 +488,10 @@ func (n *LsNode) nodeSegmentSRMPLS(af AddressFamily, algo Algorithm) (Segment, e
 }
 
 func (n *LsNode) nodeSegmentSRv6(algo Algorithm) (Segment, error) {
+	// Prefer an End/uN SID; otherwise, use the first matching SID.
+	// Advertisement order is not stable.
+	var fallback *LsSrv6SID
+
 	for _, srv6SID := range n.SRv6SIDs {
 		if srv6SID == nil || Algorithm(srv6SID.EndpointBehavior.Algorithm) != algo {
 			continue
@@ -497,12 +501,17 @@ func (n *LsNode) nodeSegmentSRv6(algo Algorithm) (Segment, error) {
 			continue
 		}
 
-		sid, err := ParseSRv6SID(srv6SID.Sids[FirstSIDIndex])
-		if err != nil {
-			return nil, fmt.Errorf("SRv6 SID %q is invalid: %w", srv6SID.Sids[FirstSIDIndex], err)
+		if isEndpointBehavior(srv6SID.EndpointBehavior.Behavior) {
+			return segmentOfSRv6SID(srv6SID)
 		}
 
-		return NewSegmentSRv6FromLsSrv6SID(sid, srv6SID)
+		if fallback == nil {
+			fallback = srv6SID
+		}
+	}
+
+	if fallback != nil {
+		return segmentOfSRv6SID(fallback)
 	}
 
 	return nil, fmt.Errorf("node doesn't have a Node SID for algorithm %s", algo)
@@ -517,6 +526,15 @@ func (n *LsNode) ParticipatesIn(plane Plane) bool {
 	}
 
 	return slices.Contains(n.SRAlgorithms, plane.Algorithm)
+}
+
+func segmentOfSRv6SID(srv6SID *LsSrv6SID) (Segment, error) {
+	sid, err := ParseSRv6SID(srv6SID.Sids[FirstSIDIndex])
+	if err != nil {
+		return nil, fmt.Errorf("SRv6 SID %q is invalid: %w", srv6SID.Sids[FirstSIDIndex], err)
+	}
+
+	return NewSegmentSRv6FromLsSrv6SID(sid, srv6SID)
 }
 
 // candidatePlanes lists the valid (family, data plane) combinations.

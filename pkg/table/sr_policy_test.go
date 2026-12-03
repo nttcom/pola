@@ -497,15 +497,74 @@ func TestNewSegmentSRv6FromLsSrv6SID_NoSIDsAvailable(t *testing.T) {
 	require.EqualError(t, err, "no SRv6 SIDs available")
 }
 
-func TestNewSegmentSRv6WithNodeInfo(t *testing.T) {
+func TestNewSegmentSRv6FromTED(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
 		name    string
+		sid     string // default 2001:db8::1
 		node    *table.LsNode
 		want    table.SegmentSRv6
 		wantErr bool
 	}{
+		{
+			name: "an advertised SID uses its own TED attributes",
+			sid:  "2001:db8:0:b::",
+			node: &table.LsNode{
+				SRv6SIDs: []*table.LsSrv6SID{
+					{
+						Sids:             []string{testSRv6Addr},
+						SIDStructure:     &table.SIDStructure{LocalBlock: 32, LocalNode: 16},
+						EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND},
+					},
+					nil,
+					{
+						Sids:             []string{"2001:db8:0:b::"},
+						SIDStructure:     &table.SIDStructure{LocalBlock: 32, LocalNode: 16, LocalFunc: 16},
+						EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorOpaque},
+					},
+				},
+			},
+			want: table.SegmentSRv6{
+				Sid:       table.SRv6SID(netip.MustParseAddr("2001:db8:0:b::")),
+				LocalAddr: netip.MustParseAddr("2001:db8:0:b::"),
+				Behavior:  table.BehaviorOpaque,
+				Structure: &table.SIDStructure{LocalBlock: 32, LocalNode: 16, LocalFunc: 16},
+			},
+		},
+		{
+			name: "an unadvertised SID uses the node's first SID attributes",
+			node: &table.LsNode{
+				SRv6SIDs: []*table.LsSrv6SID{
+					{
+						Sids:             []string{testSRv6Addr},
+						SIDStructure:     &table.SIDStructure{LocalBlock: 32, LocalNode: 16},
+						EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND},
+					},
+					{Sids: []string{"2001:db8:0:b::"}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorOpaque}},
+				},
+			},
+			want: table.SegmentSRv6{
+				Sid:       table.SRv6SID(netip.MustParseAddr("2001:db8::1")),
+				LocalAddr: netip.MustParseAddr(testSRv6Addr),
+				Behavior:  table.BehaviorEND,
+				Structure: &table.SIDStructure{LocalBlock: 32, LocalNode: 16},
+			},
+		},
+		{
+			name: "an unadvertised SID uses the first matching SID's attributes",
+			node: &table.LsNode{
+				SRv6SIDs: []*table.LsSrv6SID{
+					{Sids: []string{"2001:db8:0:b::"}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND, Algorithm: 128}},
+					{Sids: []string{testSRv6Addr}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND}},
+				},
+			},
+			want: table.SegmentSRv6{
+				Sid:       table.SRv6SID(netip.MustParseAddr("2001:db8::1")),
+				LocalAddr: netip.MustParseAddr(testSRv6Addr),
+				Behavior:  table.BehaviorEND,
+			},
+		},
 		{
 			name: "End SID copies structure and clears USid",
 			node: &table.LsNode{
@@ -598,7 +657,12 @@ func TestNewSegmentSRv6WithNodeInfo(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := table.NewSegmentSRv6WithNodeInfo(table.SRv6SID(netip.MustParseAddr("2001:db8::1")), tt.node, table.AlgorithmSPF)
+			sid := tt.sid
+			if sid == "" {
+				sid = "2001:db8::1"
+			}
+
+			got, err := table.NewSegmentSRv6FromTED(table.SRv6SID(netip.MustParseAddr(sid)), tt.node, table.AlgorithmSPF)
 			if tt.wantErr {
 				assert.Error(t, err)
 				return

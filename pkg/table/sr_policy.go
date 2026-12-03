@@ -243,6 +243,14 @@ const (
 	BehaviorOpaque uint16 = 0xFFFF
 )
 
+// isEndpointBehavior reports whether behavior can serve as an SRv6 node segment:
+// End (including its flavors) or uN (RFC 9800).
+func isEndpointBehavior(behavior uint16) bool {
+	return (behavior >= BehaviorEND && behavior <= 0x0004) ||
+		(behavior >= 0x001C && behavior <= 0x001F) ||
+		(behavior >= BehaviorUNFirst && behavior <= BehaviorUNLast)
+}
+
 // IsUSidBehavior reports whether behavior is a uN or uA behavior.
 func IsUSidBehavior(behavior uint16) bool {
 	return (behavior >= BehaviorUNFirst && behavior <= BehaviorUNLast) ||
@@ -363,18 +371,38 @@ func NewSegmentSRv6FromLsSrv6SID(sid SRv6SID, s *LsSrv6SID) (SegmentSRv6, error)
 	return seg, nil
 }
 
-// NewSegmentSRv6WithNodeInfo enriches an SRv6 segment with the node's SID
-// for the specified algorithm.
-func NewSegmentSRv6WithNodeInfo(sid SRv6SID, n *LsNode, algo Algorithm) (SegmentSRv6, error) {
+// NewSegmentSRv6FromTED creates a segment using the SID's TED entry, falling back to the first
+// End/uN SID matching the algorithm, or the first matching SID if none exists.
+func NewSegmentSRv6FromTED(sid SRv6SID, n *LsNode, algo Algorithm) (SegmentSRv6, error) {
+	var fallback, nodeSID *LsSrv6SID
+
 	for _, srv6SID := range n.SRv6SIDs {
-		if srv6SID == nil || Algorithm(srv6SID.EndpointBehavior.Algorithm) != algo || len(srv6SID.Sids) == 0 {
+		if srv6SID == nil || len(srv6SID.Sids) == 0 {
 			continue
 		}
 
-		return NewSegmentSRv6FromLsSrv6SID(sid, srv6SID)
+		if addr, err := netip.ParseAddr(srv6SID.Sids[FirstSIDIndex]); err == nil && addr == netip.Addr(sid) {
+			return NewSegmentSRv6FromLsSrv6SID(sid, srv6SID)
+		}
+
+		if Algorithm(srv6SID.EndpointBehavior.Algorithm) != algo {
+			continue
+		}
+
+		if fallback == nil {
+			fallback = srv6SID
+		}
+
+		if nodeSID == nil && isEndpointBehavior(srv6SID.EndpointBehavior.Behavior) {
+			nodeSID = srv6SID
+		}
 	}
 
-	return SegmentSRv6{Sid: sid}, errors.New("no SRv6 SIDs available")
+	if nodeSID != nil {
+		fallback = nodeSID
+	}
+
+	return NewSegmentSRv6FromLsSrv6SID(sid, fallback)
 }
 
 // SegmentSRMPLS represents an SR-MPLS segment.
