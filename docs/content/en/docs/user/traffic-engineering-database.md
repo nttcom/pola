@@ -78,13 +78,13 @@ Use `pola ted` to see what `polad` currently holds.
 
 ## What the TED contains
 
-- Nodes, keyed by IGP router ID. A dual-stack node is one node.
-- Prefixes with Prefix-SIDs, and the SRGB.
-- Links with IGP, TE, and delay metrics, Adj-SIDs, and SRv6 End.X SIDs.
+- Nodes, keyed by IGP router ID. A dual-stack node is one node. Nodes also contain their advertised SR-Algorithms and Flexible Algorithm Definitions (FADs; RFC 9350, RFC 9351).
+- Prefixes with a Prefix-SID per advertised algorithm, and the SRGB.
+- Links with IGP, TE, delay, and min-delay metrics, Adj-SIDs, SRv6 End.X SIDs, administrative group (including the Extended Administrative Group), and SRLGs.
 - SRv6 SIDs with endpoint behavior and SID structure.
 
-The TED does not include MSD, bandwidth, administrative groups, SRLGs, or the SRv6 Locator TLV.
-A TE or delay metric of 0 is treated as not advertised.
+The TED does not include MSD, bandwidth, the SRv6 Locator TLV, FAPM (per-prefix metrics), or ASLA-advertised attributes (GoBGP does not decode ASLA; Flex-Algo link constraints use legacy, non-ASLA attributes).
+A TE, delay, or min-delay metric of 0 is treated as not advertised.
 
 ## Constraints
 

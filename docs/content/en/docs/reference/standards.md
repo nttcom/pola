@@ -22,6 +22,9 @@ Unsupported features are listed in [Not supported](#not-supported).
 | Color | RFC 9863 | Color capability and receiving the COLOR TLV. See [COLOR TLV](#color-tlv). |
 | Vendor information | RFC 7470 | VENDOR-INFORMATION object with Cisco-specific color and preference. |
 | BGP-LS | RFC 9552, RFC 9085, RFC 9514 | TED ingestion through GoBGP, including SR-MPLS and SRv6 extensions. |
+| Flexible Algorithm | RFC 9350, RFC 9351 | Path computation over a Flexible Algorithm: FAD ingestion and winner election, node participation, and administrative-group/SRLG link constraints. See [Flexible Algorithm (Flex-Algo)]({{< ref "/docs/user/dynamic-paths#flexible-algorithm-flex-algo" >}}). |
+| Link delay | RFC 8570 | Min Unidirectional Link Delay as a path computation metric (`min-delay`), including as a Flex-Algo Metric-Type. |
+| Administrative groups | RFC 3630, RFC 5305, RFC 9104 | Legacy and extended administrative groups, used for Flex-Algo Exclude-Any/Include-Any/Include-All constraints. |
 | SRv6 behaviors | RFC 8986, RFC 9800 | Endpoint behavior codes, including NEXT-CSID (uN, uA). |
 
 ### Additional details
@@ -121,15 +124,22 @@ A PCC-originated SR Policy LSP reported only with a vendor association type is t
 
 ### Path computation
 
-- Path constraints: bandwidth, affinity, SRLG, include/exclude constraints, and disjointness. Path computation supports metric selection and loose waypoints (loose source routing).
-- MSD-aware computation, Flex-Algo, Adj-SIDs, SID-list minimization, and uSID packing.
+- Bandwidth and disjointness constraints.
+- Affinity and SRLG constraints are not configurable per request. For Flex-Algo, they are taken from the FAD.
+- IGP Algorithms 1-127 (including Strict SPF) and Flex-Algo Calculation-Types other than SPF; a FAD using an unsupported Calculation-Type fails the request with `FLEX_ALGO_UNSUPPORTED`.
+- Flex-Algo FAD Flags (including the M-flag), FAPM, and ASLA (see [TED](#ted)).
+- Recomputing existing paths when the TED changes, including a changed or newly advertised FAD; see [Known limitation: no recomputation on TED changes]({{< ref "/docs/user/dynamic-paths#recomputation-on-reports" >}}).
+- MSD-aware computation, Adj-SIDs, SID-list minimization, and uSID packing.
 - Deterministic selection among equal-cost paths.
+- RFC 9933 PCEP extensions, including SR-Algorithm signaling (the SR-Algorithm TLV and ERO/RRO Algorithm fields) and the extended METRIC object. Pola does not implement these extensions.
 
 ### TED
 
 - TED sources other than GoBGP; TLS or authentication to GoBGP.
 - Multiple AS numbers.
-- MSD, bandwidth, administrative group, SRLG, and SRv6 Locator TLV information.
+- MSD, bandwidth, and the SRv6 Locator TLV.
+- ASLA (RFC 8919/8920): GoBGP does not decode it, so Flex-Algo link constraints use legacy (non-ASLA) administrative group and SRLG attributes only.
+- The FAD Unsupported sub-TLV (RFC 9351 §3.6) and FAPM (RFC 9351, TLV 1044): decoded by GoBGP's packet layer but not exposed on its gRPC API.
 
 ### API and operations
 
