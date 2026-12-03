@@ -65,9 +65,10 @@ With `-j`, the command outputs the TED as a JSON array of nodes:
     "hostname": "host1",
     "isisAreaId": "49.0000",
     "srgb": { "begin": 16000, "end": 24000 },
+    "srAlgorithms": [0, 1],
     "prefixes": [
       { "prefix": "10.0.0.0/30" },
-      { "prefix": "10.255.0.1/32", "sidIndex": 1 }
+      { "prefix": "10.255.0.1/32", "sids": [{ "algorithm": 0, "index": 1 }] }
     ],
     "links": [
       {
@@ -102,7 +103,7 @@ With `-j`, the command outputs the TED as a JSON array of nodes:
     "srgb": { "begin": 16000, "end": 24000 },
     "prefixes": [
       { "prefix": "10.0.0.0/30" },
-      { "prefix": "10.255.0.2/32", "sidIndex": 2 }
+      { "prefix": "10.255.0.2/32", "sids": [{ "algorithm": 0, "index": 2 }] }
     ],
     "links": [],
     "srv6Sids": []
@@ -113,3 +114,5 @@ With `-j`, the command outputs the TED as a JSON array of nodes:
 - `links[].local` and `links[].remote` contain advertised `ipv4` and `ipv6` addresses, `routerId` when known, and `interfaceId` when the link identifiers are advertised.
 - `adjSids[].family` is derived from the IS-IS F flag or, for OSPFv2 and OSPFv3, from the protocol when available. Otherwise, it is `unspecified`.
 - `endpointBehavior.flags` is the raw flags octet from the advertisement. `weight` is the End.X SID load-balancing weight.
+- `srAlgorithms` lists the algorithms from the node's SR-Algorithm TLV as a JSON array of numbers (for example, `[0, 1]`). It is omitted if the node does not advertise the TLV.
+- `prefixes[].sids` lists Prefix-SIDs by algorithm as `{ "algorithm", "index" }`. It is omitted if the prefix has no Prefix-SID.

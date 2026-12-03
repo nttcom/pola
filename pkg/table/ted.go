@@ -6,6 +6,8 @@
 package table
 
 import (
+	"cmp"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -77,9 +79,10 @@ func (ted *LsTED) FindRouterIDByLoopback(addr netip.Addr) (string, bool) {
 	return routerID, ok
 }
 
-// FlexAlgoDefinition returns the winning definition for algo in the TED
-// (RFC 9350 §5.1): the highest-priority definition advertised by a
-// participating node, with ties broken by the highest router ID.
+// FlexAlgoDefinition returns the winning definition for algo in the TED.
+// All advertisements are considered, regardless of algorithm participation.
+// The highest priority wins; ties go to the numerically highest router ID
+// (RFC 9350 §§5.3, 15.1).
 func (ted *LsTED) FlexAlgoDefinition(algo Algorithm) (*FlexAlgoDefinition, bool) {
 	if ted == nil || !algo.IsFlexAlgo() {
 		return nil, false
@@ -91,7 +94,7 @@ func (ted *LsTED) FlexAlgoDefinition(algo Algorithm) (*FlexAlgoDefinition, bool)
 	)
 
 	for routerID, node := range ted.Nodes {
-		if node == nil || !slices.Contains(node.SRAlgorithms, algo) {
+		if node == nil {
 			continue
 		}
 
@@ -101,12 +104,59 @@ func (ted *LsTED) FlexAlgoDefinition(algo Algorithm) (*FlexAlgoDefinition, bool)
 		}
 
 		if best == nil || d.Priority > best.Priority ||
-			(d.Priority == best.Priority && routerID > bestRouterID) {
+			(d.Priority == best.Priority && compareRouterIDs(routerID, bestRouterID) > 0) {
 			best, bestRouterID = d, routerID
 		}
 	}
 
 	return best, best != nil
+}
+
+// compareRouterIDs compares IGP router IDs numerically for FAD election
+// (RFC 9350 §5.3). OSPF dotted-quad and IS-IS system IDs are compared by
+// value; mixed formats order IS-IS before OSPF. Unrecognised IDs fall back
+// to string comparison for deterministic ordering.
+func compareRouterIDs(a, b string) int {
+	ka, va := routerIDSortKey(a)
+	kb, vb := routerIDSortKey(b)
+
+	if c := cmp.Compare(ka, kb); c != 0 {
+		return c
+	}
+
+	return cmp.Compare(va, vb)
+}
+
+const (
+	routerIDKindOther = iota
+	routerIDKindISIS
+	routerIDKindIPv4
+)
+
+func routerIDSortKey(id string) (kind int, key string) {
+	if addr, err := netip.ParseAddr(id); err == nil && addr.Is4() {
+		b := addr.As4()
+
+		return routerIDKindIPv4, string(b[:])
+	}
+
+	if groups := strings.Split(id, "."); len(groups) == 3 {
+		var sb strings.Builder
+
+		for _, g := range groups {
+			if len(g) != 4 {
+				return routerIDKindOther, id
+			}
+
+			sb.WriteString(strings.ToLower(g))
+		}
+
+		if _, err := hex.DecodeString(sb.String()); err == nil {
+			return routerIDKindISIS, sb.String()
+		}
+	}
+
+	return routerIDKindOther, id
 }
 
 type errWriter struct {
@@ -263,6 +313,8 @@ func printLink(ew *errWriter, link *LsLink) {
 	ew.printf("      RemoteNode: %s\n", remoteNodeID)
 	ew.printf("      AdminGroup: %d, ExtendedAdminGroup: %v, SRLGs: %v\n", link.AdminGroup, link.ExtendedAdminGroup, link.SRLGs)
 
+	printLinkASLA(ew, link)
+
 	ew.println("      Metrics:")
 
 	if link.Metrics != nil {
@@ -293,6 +345,31 @@ func printLink(ew *errWriter, link *LsLink) {
 		ew.printf("        SIDs: %v\n", endXSID.Sids)
 		printSIDStructure(ew, "        ", endXSID.Srv6SIDStructure)
 	}
+}
+
+func printLinkASLA(ew *errWriter, link *LsLink) {
+	if link.ASLAMalformed {
+		ew.println("      ASLA: malformed")
+	}
+
+	for _, a := range link.ASLA {
+		if a == nil {
+			continue
+		}
+
+		ew.printf("      ASLA: SABM: %x, UDABM: %x\n", a.Applications.Standard, a.Applications.UserDefined)
+		ew.printf("        Affinity: %v, SRLGs: %v\n", []uint32(a.Attributes.Affinity), a.Attributes.SRLGs)
+		ew.printf("        TE: %s, Delay: %s, MinDelay: %s\n",
+			optionalUint32(a.Attributes.TEMetric), optionalUint32(a.Attributes.Delay), optionalUint32(a.Attributes.MinDelay))
+	}
+}
+
+func optionalUint32(v *uint32) string {
+	if v == nil {
+		return displayNone
+	}
+
+	return strconv.FormatUint(uint64(*v), 10)
 }
 
 // printSIDStructure prints an SID Structure or "(not advertised)".
@@ -431,32 +508,15 @@ func (n *LsNode) nodeSegmentSRv6(algo Algorithm) (Segment, error) {
 	return nil, fmt.Errorf("node doesn't have a Node SID for algorithm %s", algo)
 }
 
-// ParticipatesIn reports whether the node takes part in the plane's algorithm
-// (RFC 9350 §5). The default SPF algorithm needs no advertisement.
-//
-// SR-MPLS participation is signalled by the SR-Algorithm TLV; SRv6
-// participation is signalled by advertising a SID for the algorithm, because
-// BGP-LS exposes the algorithm per SRv6 SID rather than per locator.
+// ParticipatesIn reports whether the node advertises the plane's algorithm.
+// Default SPF requires no advertisement; Flex-Algo requires an SR-Algorithm
+// advertisement (RFC 9350 §11.1, RFC 9352 §3).
 func (n *LsNode) ParticipatesIn(plane Plane) bool {
 	if !plane.Algorithm.IsFlexAlgo() {
 		return true
 	}
 
-	if plane.DataPlane == DPSRv6 {
-		return n.hasSRv6SIDForAlgorithm(plane.Algorithm)
-	}
-
 	return slices.Contains(n.SRAlgorithms, plane.Algorithm)
-}
-
-func (n *LsNode) hasSRv6SIDForAlgorithm(a Algorithm) bool {
-	for _, srv6SID := range n.SRv6SIDs {
-		if srv6SID != nil && Algorithm(srv6SID.EndpointBehavior.Algorithm) == a {
-			return true
-		}
-	}
-
-	return false
 }
 
 // candidatePlanes lists the valid (family, data plane) combinations.
@@ -665,16 +725,12 @@ type LsLink struct {
 	ExtendedAdminGroup []uint32
 	// SRLGs are the Shared Risk Link Groups (BGP-LS TLV 1096).
 	SRLGs []uint32
-}
-
-// AffinityBits returns the link's administrative group as a bitmask,
-// preferring the Extended Administrative Group when advertised.
-func (l *LsLink) AffinityBits() Affinity {
-	if len(l.ExtendedAdminGroup) > 0 {
-		return Affinity(l.ExtendedAdminGroup)
-	}
-
-	return Affinity{l.AdminGroup}
+	// Application-Specific Link Attributes (RFC 9294).
+	// Top-level attributes above are used by RSVP-TE and default SPF;
+	// Flex-Algo uses ASLA. See FlexAlgoAttributes.
+	ASLA []*ASLA
+	// Set when an ASLA TLV cannot be decoded.
+	ASLAMalformed bool
 }
 
 // NewLsLink creates a new BGP-LS link between two nodes.

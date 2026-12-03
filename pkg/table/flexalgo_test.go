@@ -105,6 +105,14 @@ func TestFlexAlgoDefinition_ResolveMetricType(t *testing.T) {
 			wantErr: "Flex-Algo 128 uses reserved metric type 0",
 		},
 		{
+			name: "unsupported content makes an otherwise valid FAD unusable",
+			def: table.FlexAlgoDefinition{
+				Algorithm: 128, MetricTypeKnown: true,
+				Unsupported: []string{"unknown FAD sub-TLV 1999", "unsupported FAD flag bits in 0x40"},
+			},
+			wantErr: "Flex-Algo 128 definition cannot be used: unknown FAD sub-TLV 1999; unsupported FAD flag bits in 0x40",
+		},
+		{
 			name:    "a non-SPF calculation type is unsupported",
 			def:     table.FlexAlgoDefinition{Algorithm: 128, CalcType: 1, MetricType: 0, MetricTypeKnown: true},
 			wantErr: "Flex-Algo 128 uses unsupported calculation type 1",
@@ -126,8 +134,17 @@ func TestFlexAlgoDefinition_ResolveMetricType(t *testing.T) {
 	}
 }
 
+func flexLink(attrs table.LinkAttributes) table.LsLink {
+	return table.LsLink{ASLA: []*table.ASLA{{
+		Applications: table.ApplicationMask{Standard: []byte{0x10, 0, 0, 0}},
+		Attributes:   attrs,
+	}}}
+}
+
 func TestFlexAlgoDefinition_PermitsLink(t *testing.T) {
 	t.Parallel()
+
+	aff := func(a ...uint32) table.LsLink { return flexLink(table.LinkAttributes{Affinity: a}) }
 
 	tests := []struct {
 		name string
@@ -135,71 +152,52 @@ func TestFlexAlgoDefinition_PermitsLink(t *testing.T) {
 		link table.LsLink
 		want bool
 	}{
+		{"no constraints permits any link", table.FlexAlgoDefinition{}, table.LsLink{}, true},
+		{"exclude-any hit is rejected", table.FlexAlgoDefinition{ExcludeAny: table.Affinity{0b0010}}, aff(0b0010), false},
+		{"exclude-any miss is permitted", table.FlexAlgoDefinition{ExcludeAny: table.Affinity{0b0010}}, aff(0b0001), true},
+		{"include-any requires a matching bit", table.FlexAlgoDefinition{IncludeAny: table.Affinity{0b0110}}, aff(0b0001), false},
+		{"include-any matches one bit", table.FlexAlgoDefinition{IncludeAny: table.Affinity{0b0110}}, aff(0b0010), true},
+		{"include-all requires every bit", table.FlexAlgoDefinition{IncludeAll: table.Affinity{0b0110}}, aff(0b0010), false},
+		{"include-all satisfied", table.FlexAlgoDefinition{IncludeAll: table.Affinity{0b0110}}, aff(0b0110), true},
+		{"a link advertising no affinity fails a non-empty include rule", table.FlexAlgoDefinition{IncludeAny: table.Affinity{0b0001}}, table.LsLink{}, false},
 		{
-			name: "no constraints permits any link",
-			def:  table.FlexAlgoDefinition{},
-			link: table.LsLink{},
-			want: true,
+			"SRLG exclusion hit is rejected",
+			table.FlexAlgoDefinition{ExcludeSRLG: []uint32{10, 20}},
+			flexLink(table.LinkAttributes{SRLGs: []uint32{20}}),
+			false,
 		},
 		{
-			name: "exclude-any hit is rejected",
-			def:  table.FlexAlgoDefinition{ExcludeAny: table.Affinity{0b0010}},
-			link: table.LsLink{AdminGroup: 0b0010},
-			want: false,
+			"SRLG exclusion miss is permitted",
+			table.FlexAlgoDefinition{ExcludeSRLG: []uint32{10, 20}},
+			flexLink(table.LinkAttributes{SRLGs: []uint32{30}}),
+			true,
 		},
 		{
-			name: "exclude-any miss is permitted",
-			def:  table.FlexAlgoDefinition{ExcludeAny: table.Affinity{0b0010}},
-			link: table.LsLink{AdminGroup: 0b0001},
-			want: true,
+			"legacy top-level attributes are ignored",
+			table.FlexAlgoDefinition{ExcludeAny: table.Affinity{0b0010}, ExcludeSRLG: []uint32{10}},
+			table.LsLink{AdminGroup: 0b0010, SRLGs: []uint32{10}},
+			true,
 		},
 		{
-			name: "include-any requires at least one matching bit",
-			def:  table.FlexAlgoDefinition{IncludeAny: table.Affinity{0b0110}},
-			link: table.LsLink{AdminGroup: 0b0001},
-			want: false,
+			"ASLA without the Flex-Algo bit is ignored",
+			table.FlexAlgoDefinition{ExcludeAny: table.Affinity{0b0010}},
+			table.LsLink{ASLA: []*table.ASLA{{
+				Applications: table.ApplicationMask{Standard: []byte{0x80, 0, 0, 0}},
+				Attributes:   table.LinkAttributes{Affinity: table.Affinity{0b0010}},
+			}}},
+			true,
 		},
 		{
-			name: "include-any matches one bit",
-			def:  table.FlexAlgoDefinition{IncludeAny: table.Affinity{0b0110}},
-			link: table.LsLink{AdminGroup: 0b0010},
-			want: true,
+			"empty-mask ASLA applies when no ASLA names Flex-Algo",
+			table.FlexAlgoDefinition{ExcludeAny: table.Affinity{0b0010}},
+			table.LsLink{ASLA: []*table.ASLA{{Attributes: table.LinkAttributes{Affinity: table.Affinity{0b0010}}}}},
+			false,
 		},
 		{
-			name: "include-all requires every bit",
-			def:  table.FlexAlgoDefinition{IncludeAll: table.Affinity{0b0110}},
-			link: table.LsLink{AdminGroup: 0b0010},
-			want: false,
-		},
-		{
-			name: "include-all satisfied",
-			def:  table.FlexAlgoDefinition{IncludeAll: table.Affinity{0b0110}},
-			link: table.LsLink{AdminGroup: 0b0110},
-			want: true,
-		},
-		{
-			name: "a link advertising no admin group fails a non-empty include rule",
-			def:  table.FlexAlgoDefinition{IncludeAny: table.Affinity{0b0001}},
-			link: table.LsLink{},
-			want: false,
-		},
-		{
-			name: "SRLG exclusion hit is rejected",
-			def:  table.FlexAlgoDefinition{ExcludeSRLG: []uint32{10, 20}},
-			link: table.LsLink{SRLGs: []uint32{20}},
-			want: false,
-		},
-		{
-			name: "SRLG exclusion miss is permitted",
-			def:  table.FlexAlgoDefinition{ExcludeSRLG: []uint32{10, 20}},
-			link: table.LsLink{SRLGs: []uint32{30}},
-			want: true,
-		},
-		{
-			name: "extended admin group takes precedence over admin group",
-			def:  table.FlexAlgoDefinition{ExcludeAny: table.Affinity{0b0010}},
-			link: table.LsLink{AdminGroup: 0b0010, ExtendedAdminGroup: []uint32{0b0001}},
-			want: true,
+			"a malformed ASLA prunes the link",
+			table.FlexAlgoDefinition{},
+			table.LsLink{ASLAMalformed: true},
+			false,
 		},
 	}
 	for _, tt := range tests {
@@ -208,4 +206,99 @@ func TestFlexAlgoDefinition_PermitsLink(t *testing.T) {
 			assert.Equal(t, tt.want, tt.def.PermitsLink(&tt.link))
 		})
 	}
+}
+
+func TestLsLink_FlexAlgoAttributes(t *testing.T) {
+	t.Parallel()
+
+	u := func(v uint32) *uint32 { return &v }
+	flexMask := table.ApplicationMask{Standard: []byte{0x10}}
+
+	t.Run("empty-mask ASLA is shadowed by an explicit Flex-Algo ASLA", func(t *testing.T) {
+		t.Parallel()
+
+		l := table.LsLink{ASLA: []*table.ASLA{
+			{Attributes: table.LinkAttributes{TEMetric: u(1)}},
+			{Applications: flexMask, Attributes: table.LinkAttributes{TEMetric: u(2)}},
+		}}
+		got, err := l.FlexAlgoAttributes()
+		require.NoError(t, err)
+		assert.Equal(t, u(2), got.TEMetric)
+	})
+
+	t.Run("first advertisement wins and others fill gaps", func(t *testing.T) {
+		t.Parallel()
+
+		l := table.LsLink{ASLA: []*table.ASLA{
+			{Applications: flexMask, Attributes: table.LinkAttributes{TEMetric: u(5)}},
+			{Applications: flexMask, Attributes: table.LinkAttributes{TEMetric: u(9), MinDelay: u(7)}},
+		}}
+		got, err := l.FlexAlgoAttributes()
+		require.NoError(t, err)
+		assert.Equal(t, u(5), got.TEMetric)
+		assert.Equal(t, u(7), got.MinDelay)
+	})
+
+	t.Run("malformed link reports the sentinel error", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := (&table.LsLink{ASLAMalformed: true}).FlexAlgoAttributes()
+		assert.ErrorIs(t, err, table.ErrMalformedASLA)
+	})
+}
+
+func TestLsLink_FlexAlgoMetric(t *testing.T) {
+	t.Parallel()
+
+	u := func(v uint32) *uint32 { return &v }
+	l := flexLink(table.LinkAttributes{TEMetric: u(30), MinDelay: u(40), Delay: u(50)})
+	l.Metrics = []*table.Metric{table.NewMetric(table.IGPMetric, 10), table.NewMetric(table.TEMetric, 99)}
+
+	got, err := l.FlexAlgoMetric(table.IGPMetric)
+	require.NoError(t, err)
+	assert.Equal(t, uint32(10), got, "IGP metric comes from the top level")
+
+	got, err = l.FlexAlgoMetric(table.TEMetric)
+	require.NoError(t, err)
+	assert.Equal(t, uint32(30), got, "TE metric comes from ASLA, not the top-level TLV")
+
+	got, err = l.FlexAlgoMetric(table.MinDelayMetric)
+	require.NoError(t, err)
+	assert.Equal(t, uint32(40), got)
+
+	legacyOnly := table.LsLink{Metrics: []*table.Metric{table.NewMetric(table.TEMetric, 5), table.NewMetric(table.MinDelayMetric, 6)}}
+	_, err = legacyOnly.FlexAlgoMetric(table.TEMetric)
+	require.Error(t, err, "a metric advertised only at the top level is unavailable")
+
+	zero := flexLink(table.LinkAttributes{TEMetric: u(0), MinDelay: u(0)})
+	empty := flexLink(table.LinkAttributes{})
+
+	for _, mt := range []table.MetricType{table.TEMetric, table.MinDelayMetric} {
+		got, err = zero.FlexAlgoMetric(mt)
+		require.NoError(t, err, "an advertised ASLA metric of 0 is valid")
+		assert.Equal(t, uint32(0), got)
+	}
+
+	_, err = empty.FlexAlgoMetric(table.MinDelayMetric)
+	require.Error(t, err, "an absent or anomalous (nil) min-delay is unavailable")
+
+	_, err = (&table.LsLink{ASLAMalformed: true}).FlexAlgoMetric(table.MinDelayMetric)
+	require.ErrorIs(t, err, table.ErrMalformedASLA)
+
+	_, err = l.FlexAlgoMetric(table.UnspecifiedMetric)
+	require.ErrorContains(t, err, "is not a Flex-Algo metric")
+}
+
+func TestFlexAlgoAttributes_EAGPrecedesAcrossASLAs(t *testing.T) {
+	t.Parallel()
+
+	flexAlgo := table.ApplicationMask{Standard: []byte{0x10}}
+	link := &table.LsLink{ASLA: []*table.ASLA{
+		{Applications: flexAlgo, Attributes: table.LinkAttributes{Affinity: table.Affinity{1}}},
+		{Applications: flexAlgo, Attributes: table.LinkAttributes{Affinity: table.Affinity{1, 1}, AffinityExtended: true}},
+	}}
+
+	attrs, err := link.FlexAlgoAttributes()
+	require.NoError(t, err)
+	assert.Equal(t, table.Affinity{1, 1}, attrs.Affinity)
 }

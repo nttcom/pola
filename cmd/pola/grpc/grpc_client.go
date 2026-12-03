@@ -1018,6 +1018,7 @@ func flexAlgoDefsFromPB(defs []*pb.LsFlexAlgoDef) (map[table.Algorithm]*table.Fl
 			IncludeAll:      table.Affinity(d.GetIncludeAllAffinity()),
 			ExcludeSRLG:     d.GetExcludeSrlg(),
 			Flags:           d.GetDefinitionFlags(),
+			Unsupported:     d.GetUnsupported(),
 		}
 	}
 
@@ -1129,6 +1130,24 @@ func createLsLink(localNode, remoteNode *table.LsNode, link *pb.LsLink) (*table.
 	lsLink.AdminGroup = link.GetAdminGroup()
 	lsLink.ExtendedAdminGroup = link.GetExtendedAdminGroup()
 	lsLink.SRLGs = link.GetSrlgs()
+	lsLink.ASLAMalformed = link.GetAslaMalformed()
+
+	for _, a := range link.GetAsla() {
+		lsLink.ASLA = append(lsLink.ASLA, &table.ASLA{
+			Applications: table.ApplicationMask{
+				Standard:    a.GetStandardApplications(),
+				UserDefined: a.GetUserDefinedApplications(),
+			},
+			Attributes: table.LinkAttributes{
+				Affinity:         a.GetAffinity(),
+				AffinityExtended: a.GetAffinityExtended(),
+				SRLGs:            a.GetSrlgs(),
+				TEMetric:         a.TeMetric,
+				Delay:            a.Delay,
+				MinDelay:         a.MinDelay,
+			},
+		})
+	}
 
 	return lsLink, nil
 }

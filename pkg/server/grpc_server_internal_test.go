@@ -1738,6 +1738,102 @@ func TestResolveDynamicPolicy_FlexAlgo(t *testing.T) {
 		st, ok := status.FromError(err)
 		require.True(t, ok)
 		assert.Equal(t, codes.FailedPrecondition, st.Code())
+		assert.Equal(t, ReasonFlexAlgoDefinitionNotFound, errorReason(st))
+	})
+
+	t.Run("a FAD advertised only by a non-participating node satisfies the definition check", func(t *testing.T) {
+		t.Parallel()
+
+		fad := &table.FlexAlgoDefinition{Algorithm: 131, MetricTypeKnown: true, Priority: 100}
+		a := &table.LsNode{RouterID: "A", SRAlgorithms: []table.Algorithm{0, 131}}
+		d := &table.LsNode{RouterID: "D", SRAlgorithms: []table.Algorithm{0, 131}}
+		// X advertises the FAD but does not participate in algorithm 131.
+		x := &table.LsNode{
+			RouterID: "X", SRAlgorithms: []table.Algorithm{0},
+			FlexAlgoDefs: map[table.Algorithm]*table.FlexAlgoDefinition{131: fad},
+		}
+		a.Links = []*table.LsLink{testIPv4Link(a, d)}
+
+		s := newTestAPIServer(&table.LsTED{Nodes: map[string]*table.LsNode{"A": a, "D": d, "X": x}})
+		spec := table.EndpointSpec{HeadendRouterID: "A", EndpointRouterID: "D"}
+		dyn := &pb.DynamicPath{Algorithm: 131, DataPlane: pb.DataPlane_DATA_PLANE_SR_MPLS, UnderlayFamily: pb.AddressFamily_ADDRESS_FAMILY_IPV4}
+
+		_, err := resolveDynamicPolicy(s, &pb.CreateSRPolicyRequest{}, spec, dyn, 100)
+		require.Error(t, err)
+
+		st, ok := status.FromError(err)
+		require.True(t, ok)
+		assert.Equal(t, codes.FailedPrecondition, st.Code())
+		assert.Equal(t, ReasonTEDDataIncomplete, errorReason(st), "headend lacks a Prefix-SID")
+	})
+
+	t.Run("a FAD with unsupported content reports FLEX_ALGO_UNSUPPORTED", func(t *testing.T) {
+		t.Parallel()
+
+		fad := &table.FlexAlgoDefinition{
+			Algorithm: 132, MetricTypeKnown: true, Priority: 100,
+			Unsupported: []string{"unknown FAD sub-TLV 1999"},
+		}
+		a := &table.LsNode{
+			RouterID: "A", SrgbBegin: 16000, SrgbEnd: 17000, SRAlgorithms: []table.Algorithm{0, 132},
+			FlexAlgoDefs: map[table.Algorithm]*table.FlexAlgoDefinition{132: fad},
+			Prefixes:     []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{{Algorithm: 132, Index: 11}}}},
+		}
+		d := &table.LsNode{
+			RouterID: "D", SrgbBegin: 16000, SrgbEnd: 17000, SRAlgorithms: []table.Algorithm{0, 132},
+			Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.4/32"), SIDs: []table.PrefixSID{{Algorithm: 132, Index: 14}}}},
+		}
+		a.Links = []*table.LsLink{testIPv4Link(a, d)}
+
+		s := newTestAPIServer(&table.LsTED{Nodes: map[string]*table.LsNode{"A": a, "D": d}})
+		spec := table.EndpointSpec{HeadendRouterID: "A", EndpointRouterID: "D"}
+		dyn := &pb.DynamicPath{Algorithm: 132, DataPlane: pb.DataPlane_DATA_PLANE_SR_MPLS, UnderlayFamily: pb.AddressFamily_ADDRESS_FAMILY_IPV4}
+
+		_, err := resolveDynamicPolicy(s, &pb.CreateSRPolicyRequest{}, spec, dyn, 100)
+		require.Error(t, err)
+
+		st, ok := status.FromError(err)
+		require.True(t, ok)
+		assert.Equal(t, ReasonFlexAlgoUnsupported, errorReason(st))
+		assert.Contains(t, st.Message(), "unknown FAD sub-TLV 1999")
+	})
+
+	t.Run("an undefined algorithm reports the missing definition, not the missing SID", func(t *testing.T) {
+		t.Parallel()
+
+		ted := &table.LsTED{Nodes: map[string]*table.LsNode{"A": nodeA, "D": nodeD}}
+		s := newTestAPIServer(ted)
+		spec := table.EndpointSpec{HeadendRouterID: "A", EndpointRouterID: "D"}
+		dyn := &pb.DynamicPath{Algorithm: 199, DataPlane: pb.DataPlane_DATA_PLANE_SR_MPLS, UnderlayFamily: pb.AddressFamily_ADDRESS_FAMILY_IPV4}
+
+		_, err := resolveDynamicPolicy(s, &pb.CreateSRPolicyRequest{}, spec, dyn, 100)
+		st, ok := status.FromError(err)
+		require.True(t, ok)
+		assert.Equal(t, ReasonFlexAlgoDefinitionNotFound, errorReason(st))
+	})
+
+	t.Run("a defined algorithm without a headend SID reports missing TED data", func(t *testing.T) {
+		t.Parallel()
+
+		fadOnly := &table.FlexAlgoDefinition{Algorithm: 130, MetricTypeKnown: true}
+		a := &table.LsNode{
+			RouterID: "A", SrgbBegin: 16000, SrgbEnd: 17000, SRAlgorithms: []table.Algorithm{0, 130},
+			Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{{Algorithm: 0, Index: 1}}}},
+		}
+		d := &table.LsNode{
+			RouterID: "D", SRAlgorithms: []table.Algorithm{0, 130},
+			FlexAlgoDefs: map[table.Algorithm]*table.FlexAlgoDefinition{130: fadOnly},
+		}
+		a.Links = []*table.LsLink{testIPv4Link(a, d)}
+
+		s := newTestAPIServer(&table.LsTED{Nodes: map[string]*table.LsNode{"A": a, "D": d}})
+		spec := table.EndpointSpec{HeadendRouterID: "A", EndpointRouterID: "D"}
+		dyn := &pb.DynamicPath{Algorithm: 130, DataPlane: pb.DataPlane_DATA_PLANE_SR_MPLS, UnderlayFamily: pb.AddressFamily_ADDRESS_FAMILY_IPV4}
+
+		_, err := resolveDynamicPolicy(s, &pb.CreateSRPolicyRequest{}, spec, dyn, 100)
+		st, ok := status.FromError(err)
+		require.True(t, ok)
+		assert.Equal(t, ReasonTEDDataIncomplete, errorReason(st))
 	})
 
 	t.Run("a valid Flex-Algo request stores UnspecifiedMetric and the algorithm", func(t *testing.T) {
@@ -4007,4 +4103,14 @@ func TestDataPlaneToPB(t *testing.T) {
 	assert.Equal(t, pb.DataPlane_DATA_PLANE_SRV6, dataPlaneToPB(table.SegmentSRv6{}))
 	assert.Equal(t, pb.DataPlane_DATA_PLANE_SR_MPLS, dataPlaneToPB(table.SegmentSRMPLS{}))
 	assert.Equal(t, pb.DataPlane_DATA_PLANE_UNSPECIFIED, dataPlaneToPB(unknownSegment{}))
+}
+
+func errorReason(st *status.Status) string {
+	for _, d := range st.Details() {
+		if info, ok := d.(*errdetails.ErrorInfo); ok {
+			return info.GetReason()
+		}
+	}
+
+	return ""
 }

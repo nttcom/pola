@@ -6,6 +6,7 @@
 package main
 
 import (
+	"encoding/hex"
 	"slices"
 
 	"github.com/nttcom/pola/pkg/table"
@@ -20,7 +21,7 @@ type tedNodeView struct {
 	Prefixes     []tedPrefixView      `json:"prefixes"`
 	Links        []tedLinkView        `json:"links"`
 	SRv6SIDs     []tedSrv6SIDView     `json:"srv6Sids"`
-	SRAlgorithms []uint8              `json:"srAlgorithms,omitempty"`
+	SRAlgorithms []int                `json:"srAlgorithms,omitempty"`
 	FlexAlgoDefs []tedFlexAlgoDefView `json:"flexAlgoDefs,omitempty"`
 }
 
@@ -49,6 +50,7 @@ type tedFlexAlgoDefView struct {
 	IncludeAny      []uint32 `json:"includeAny,omitempty"`
 	IncludeAll      []uint32 `json:"includeAll,omitempty"`
 	ExcludeSRLG     []uint32 `json:"excludeSrlg,omitempty"`
+	Unsupported     []string `json:"unsupported,omitempty"`
 }
 
 type tedLinkView struct {
@@ -60,6 +62,18 @@ type tedLinkView struct {
 	AdminGroup         uint32               `json:"adminGroup,omitempty"`
 	ExtendedAdminGroup []uint32             `json:"extendedAdminGroup,omitempty"`
 	SRLGs              []uint32             `json:"srlgs,omitempty"`
+	ASLA               []tedASLAView        `json:"asla,omitempty"`
+	ASLAMalformed      bool                 `json:"aslaMalformed,omitempty"`
+}
+
+type tedASLAView struct {
+	StandardApplications    string   `json:"standardApplications,omitempty"`
+	UserDefinedApplications string   `json:"userDefinedApplications,omitempty"`
+	Affinity                []uint32 `json:"affinity,omitempty"`
+	SRLGs                   []uint32 `json:"srlgs,omitempty"`
+	TEMetric                *uint32  `json:"te,omitempty"`
+	Delay                   *uint32  `json:"delay,omitempty"`
+	MinDelay                *uint32  `json:"minDelay,omitempty"`
 }
 
 type tedLinkEndpointView struct {
@@ -134,14 +148,14 @@ func newTEDNodeView(node *table.LsNode) tedNodeView {
 	}
 }
 
-func newSRAlgorithmViews(algos []table.Algorithm) []uint8 {
+func newSRAlgorithmViews(algos []table.Algorithm) []int {
 	if len(algos) == 0 {
 		return nil
 	}
 
-	views := make([]uint8, 0, len(algos))
+	views := make([]int, 0, len(algos))
 	for _, a := range algos {
-		views = append(views, uint8(a))
+		views = append(views, int(a))
 	}
 
 	return views
@@ -173,6 +187,7 @@ func newFlexAlgoDefViews(defs map[table.Algorithm]*table.FlexAlgoDefinition) []t
 			IncludeAny:      d.IncludeAny,
 			IncludeAll:      d.IncludeAll,
 			ExcludeSRLG:     d.ExcludeSRLG,
+			Unsupported:     d.Unsupported,
 		})
 	}
 
@@ -219,6 +234,13 @@ func newTEDLinkView(l *table.LsLink) tedLinkView {
 		AdminGroup:         l.AdminGroup,
 		ExtendedAdminGroup: l.ExtendedAdminGroup,
 		SRLGs:              l.SRLGs,
+		ASLAMalformed:      l.ASLAMalformed,
+	}
+
+	for _, a := range l.ASLA {
+		if a != nil {
+			v.ASLA = append(v.ASLA, newTEDASLAView(a))
+		}
 	}
 
 	for _, sid := range l.Srv6EndXSIDs {
@@ -230,6 +252,18 @@ func newTEDLinkView(l *table.LsLink) tedLinkView {
 	}
 
 	return v
+}
+
+func newTEDASLAView(a *table.ASLA) tedASLAView {
+	return tedASLAView{
+		StandardApplications:    hex.EncodeToString(a.Applications.Standard),
+		UserDefinedApplications: hex.EncodeToString(a.Applications.UserDefined),
+		Affinity:                a.Attributes.Affinity,
+		SRLGs:                   a.Attributes.SRLGs,
+		TEMetric:                a.Attributes.TEMetric,
+		Delay:                   a.Attributes.Delay,
+		MinDelay:                a.Attributes.MinDelay,
+	}
 }
 
 func newTEDLinkEndpointView(e table.LinkEndpoint) tedLinkEndpointView {

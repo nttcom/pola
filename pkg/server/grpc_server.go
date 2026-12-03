@@ -106,7 +106,7 @@ func NewAPIServer(pce *Server, grpcServer *grpc.Server, usidMode bool, lg *logge
 	return s
 }
 
-// Serve starts the gRPC server on the specified address and port.
+// Serve starts the gRPC server and stops listening if ctx is canceled.
 func (s *APIServer) Serve(ctx context.Context, address, port string) error {
 	a, err := netip.ParseAddr(address)
 	if err != nil {
@@ -287,6 +287,7 @@ func newSegmentFromPB(segment *pb.Segment) (table.Segment, error) {
 	return seg, nil
 }
 
+// dataPlaneToPB returns the data plane used by a segment.
 func dataPlaneToPB(seg table.Segment) pb.DataPlane {
 	switch seg.(type) {
 	case table.SegmentSRv6:
@@ -391,8 +392,8 @@ func endpointSpecFromPB(policy *pb.SRPolicy) (table.EndpointSpec, error) {
 	}, nil
 }
 
-// addrFromOptionalSlice parses an optional IP address.
-// An empty slice returns the zero address.
+// addrFromOptionalSlice parses an optional IPv4 or IPv6 address.
+// An empty slice returns the zero address; an invalid non-empty slice returns an error.
 func addrFromOptionalSlice(b []byte) (netip.Addr, error) {
 	if len(b) == 0 {
 		return netip.Addr{}, nil
@@ -415,6 +416,7 @@ func resolvePreference(cp *pb.CandidatePath) uint32 {
 	return cp.GetPreference()
 }
 
+// resolvePolicy resolves a CreateSRPolicyRequest into a resolvedPath.
 func resolvePolicy(s *APIServer, req *pb.CreateSRPolicyRequest) (resolvedPath, error) {
 	policy := req.GetSrPolicy()
 
@@ -490,6 +492,15 @@ func resolveDynamicPolicy(s *APIServer, req *pb.CreateSRPolicyRequest, spec tabl
 	algo, metricType, err := algorithmAndMetricFromPB(dyn)
 	if err != nil {
 		return resolvedPath{}, err
+	}
+
+	// Check the FAD first; without one, plane resolution would report a
+	// misleading error because the headend cannot have a valid SID for the algorithm.
+	if algo.IsFlexAlgo() {
+		if _, ok := ted.FlexAlgoDefinition(algo); !ok {
+			return resolvedPath{}, newStatus(codes.FailedPrecondition, ReasonFlexAlgoDefinitionNotFound,
+				"no Flex-Algo definition for algorithm %s in the TED", algo)
+		}
 	}
 
 	plane, err := resolvePlaneForRequest(ted, headendRouterID, dyn.GetUnderlayFamily(), dyn.GetDataPlane(), algo)
@@ -692,6 +703,7 @@ func (s *APIServer) CreateSRPolicy(_ context.Context, req *pb.CreateSRPolicyRequ
 	return &pb.CreateSRPolicyResponse{}, nil
 }
 
+// validateEndpointFamilies checks that the headend and endpoint have the same address family.
 func validateEndpointFamilies(path resolvedPath) error {
 	if path.Headend.IsValid() && path.Endpoint.IsValid() &&
 		table.FamilyOfAddr(path.Headend) != table.FamilyOfAddr(path.Endpoint) {

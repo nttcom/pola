@@ -285,12 +285,14 @@ type Session struct {
 // srPolicyIntent stores policy information not reported by PCEP.
 type srPolicyIntent struct {
 	candidatePath table.CandidatePath
+	// The symbolic name correlates a PCInitiate request with a PCC-reported
+	// LSP when the PCC reports it before responding (RFC 8231 §7.3.2).
+	initiatedName string
 	expiresAt     time.Time
 }
 
-// rememberSRPolicyIntent records the intent for an SRP-ID.
-// SRP-ID 0 is reserved for unsolicited PCRpt messages and is ignored.
-func (ss *Session) rememberSRPolicyIntent(srpID uint32, candidatePath table.CandidatePath) {
+// rememberSRPolicyIntent records policy intent by SRP-ID.
+func (ss *Session) rememberSRPolicyIntent(srpID uint32, initiatedName string, candidatePath table.CandidatePath) {
 	if srpID == 0 {
 		return
 	}
@@ -302,7 +304,32 @@ func (ss *Session) rememberSRPolicyIntent(srpID uint32, candidatePath table.Cand
 		ss.srPolicyIntents = make(map[uint32]srPolicyIntent)
 	}
 
-	ss.srPolicyIntents[srpID] = srPolicyIntent{candidatePath: candidatePath, expiresAt: time.Now().Add(ss.srPolicyIntentTTL)}
+	ss.srPolicyIntents[srpID] = srPolicyIntent{
+		candidatePath: candidatePath,
+		initiatedName: initiatedName,
+		expiresAt:     time.Now().Add(ss.srPolicyIntentTTL),
+	}
+}
+
+// initiationPending reports whether a PCInitiate for the symbolic name
+// is still tracked, awaiting a solicited PCRpt.
+//
+// Expired intents remain pending until the sweeper removes them.
+func (ss *Session) initiationPending(name string) bool {
+	if name == "" {
+		return false
+	}
+
+	ss.srPolicyIntentsMu.Lock()
+	defer ss.srPolicyIntentsMu.Unlock()
+
+	for _, intent := range ss.srPolicyIntents {
+		if intent.initiatedName == name {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (ss *Session) srPolicyIntentExists(srpID uint32) bool {
@@ -1813,6 +1840,24 @@ func (ss *Session) recomputePending() {
 func (ss *Session) handleSRPolicyWithPLSPID(sr *pcep.StateReport) error {
 	ss.logger.Debug("Received SR Policy", logger.Uint32("plspID", sr.LSPObject.PlspID))
 
+	// An early PCRpt for a PCInitiate-created LSP must not trigger path
+	// recomputation: the pending intent is attached only by the solicited
+	// response, and recomputation would replace the requested path with one
+	// for the default plane.
+	//
+	// The early report has no SRP-ID, so the symbolic name is used for matching.
+	// If the solicited response never arrives, the intent remains until swept.
+	if !sr.LSPObject.RFlag && ss.initiationPending(sr.LSPObject.Name) {
+		ss.logger.Debug("Report precedes the response to PCInitiate, not recomputing",
+			logger.Uint32("plspID", sr.LSPObject.PlspID), logger.String("name", sr.LSPObject.Name))
+
+		if err := ss.handleReportedSRPolicy(sr); err != nil {
+			ss.logger.Debug("Report not registered before the PCInitiate response", logger.Error(err))
+		}
+
+		return nil
+	}
+
 	ted, ready := ss.currentTED()
 
 	// Skip path computation for removed SR Policies, disabled TED, or explicit paths.
@@ -1821,8 +1866,7 @@ func (ss *Session) handleSRPolicyWithPLSPID(sr *pcep.StateReport) error {
 		return ss.handleReportedSRPolicy(sr)
 	}
 
-	// Defer path computation until the TED is synchronized to avoid computing
-	// against an empty TED and losing the report.
+	// Defer path computation until the TED is synchronized.
 	if !ready {
 		ss.logger.Debug("TED not synchronized yet, deferring path computation", logger.Uint32("plspID", sr.LSPObject.PlspID))
 		ss.deferRecompute(sr)
@@ -2349,7 +2393,7 @@ func nextUnusedSRPID(
 }
 
 // allocateSRPID allocates an unused SRP-ID and records its intent.
-func (ss *Session) allocateSRPID(candidatePath table.CandidatePath) (uint32, error) {
+func (ss *Session) allocateSRPID(initiatedName string, candidatePath table.CandidatePath) (uint32, error) {
 	ss.srpIDMu.Lock()
 	defer ss.srpIDMu.Unlock()
 
@@ -2359,7 +2403,7 @@ func (ss *Session) allocateSRPID(candidatePath table.CandidatePath) (uint32, err
 	}
 
 	ss.srpIDHead = nextHead
-	ss.rememberSRPolicyIntent(srpID, candidatePath)
+	ss.rememberSRPolicyIntent(srpID, initiatedName, candidatePath)
 
 	return srpID, nil
 }
@@ -2382,7 +2426,12 @@ func (ss *Session) SendPCInitiate(srPolicy table.SRPolicy, lspDelete bool) error
 		}
 	}
 
-	srpID, err := ss.allocateSRPID(srPolicy.CandidatePath)
+	var initiatedName string
+	if !lspDelete {
+		initiatedName = srPolicy.Name
+	}
+
+	srpID, err := ss.allocateSRPID(initiatedName, srPolicy.CandidatePath)
 	if err != nil {
 		return err
 	}
@@ -2422,7 +2471,7 @@ func (ss *Session) SendPCUpdate(srPolicy table.SRPolicy) error {
 		return fmt.Errorf("cannot update SR policy %q: %w", srPolicy.Name, err)
 	}
 
-	srpID, err := ss.allocateSRPID(srPolicy.CandidatePath)
+	srpID, err := ss.allocateSRPID("", srPolicy.CandidatePath)
 	if err != nil {
 		return err
 	}
@@ -2542,18 +2591,26 @@ func (ss *Session) updateOrCreatePolicy(sr *pcep.StateReport, segmentList []tabl
 	defer ss.srPoliciesMu.Unlock()
 
 	if p, ok := ss.searchSRPolicyLocked(sr.LSPObject.PlspID); ok {
-		// Update existing policy if LSPID is new or equal
+		// Consume the acknowledged intent even if the report is stale.
+		intent, hasIntent := ss.takeSRPolicyIntent(sr.SrpObject.SrpID)
+
+		if hasIntent && p.LSPID > lspID && p.CandidatePath.Dynamic == nil && p.CandidatePath.Explicit == nil {
+			reportedPreference := p.CandidatePath.Preference
+			p.CandidatePath = intent.candidatePath
+			p.CandidatePath.Preference = reportedPreference
+		}
+
 		if p.LSPID <= lspID {
+			if hasIntent {
+				p.CandidatePath = intent.candidatePath
+			}
+
 			p.Update(table.PolicyDiff{
 				Name:        &sr.LSPObject.Name,
 				SegmentList: segmentList,
 				LSPID:       lspID,
 				State:       state,
 			})
-
-			if intent, ok := ss.takeSRPolicyIntent(sr.SrpObject.SrpID); ok {
-				p.CandidatePath = intent.candidatePath
-			}
 
 			p.Color = color
 			p.CandidatePath.Preference = preference

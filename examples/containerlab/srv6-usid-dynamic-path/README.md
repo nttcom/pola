@@ -18,7 +18,7 @@ prepare these images.
 
 ## Usage
 
-### Building a Lab Network
+### Start the Lab
 
 Copy the GoBGP binaries to `bin`:
 
@@ -32,7 +32,7 @@ cp ../../../test/bin/gobgp bin/gobgp
 
 Pola and GoBGP start automatically when the lab is deployed.
 
-Start Containerlab network
+Deploy the Containerlab network:
 
 ```bash
 sudo containerlab deploy

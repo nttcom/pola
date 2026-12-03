@@ -1534,9 +1534,10 @@ func TestGetBGPlsNLRIs(t *testing.T) {
 		require.Len(t, got, 2)
 
 		wantReq := &api.ListPathRequest{
-			TableType: api.TableType_TABLE_TYPE_GLOBAL,
-			Family:    &api.Family{Afi: api.Family_AFI_LS, Safi: api.Family_SAFI_LS},
-			SortType:  api.ListPathRequest_SORT_TYPE_PREFIX,
+			TableType:             api.TableType_TABLE_TYPE_GLOBAL,
+			Family:                &api.Family{Afi: api.Family_AFI_LS, Safi: api.Family_SAFI_LS},
+			SortType:              api.ListPathRequest_SORT_TYPE_PREFIX,
+			EnableAttributeBinary: true,
 		}
 		assert.Equal(t, wantReq, client.lastListPathReq)
 		assert.Equal(t, ctx, client.lastCtx) // the caller's context reaches the RPC

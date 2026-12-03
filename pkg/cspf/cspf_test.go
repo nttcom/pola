@@ -921,16 +921,16 @@ func TestCompute_FlexAlgo(t *testing.T) {
 		a.Links = append(a.Links,
 			&table.LsLink{
 				Local: table.LinkEndpoint{Node: a, IPv4: testLinkLocalIPv4}, Remote: table.LinkEndpoint{Node: b, IPv4: testLinkRemoteIPv4},
-				Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 1), table.NewMetric(table.MinDelayMetric, 100)},
+				Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 1)}, ASLA: flexASLA(table.LinkAttributes{MinDelay: new(uint32(100))}),
 			},
 			&table.LsLink{
 				Local: table.LinkEndpoint{Node: a, IPv4: testLinkLocalIPv4}, Remote: table.LinkEndpoint{Node: c, IPv4: testLinkRemoteIPv4},
-				Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 100), table.NewMetric(table.MinDelayMetric, 1)},
+				Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 100)}, ASLA: flexASLA(table.LinkAttributes{MinDelay: new(uint32(1))}),
 			},
 		)
 		c.Links = append(c.Links, &table.LsLink{
 			Local: table.LinkEndpoint{Node: c, IPv4: testLinkLocalIPv4}, Remote: table.LinkEndpoint{Node: b, IPv4: testLinkRemoteIPv4},
-			Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 100), table.NewMetric(table.MinDelayMetric, 1)},
+			Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 100)}, ASLA: flexASLA(table.LinkAttributes{MinDelay: new(uint32(1))}),
 		})
 		ted := buildTED(a, b, c)
 
@@ -950,7 +950,7 @@ func TestCompute_FlexAlgo(t *testing.T) {
 		a.Links = append(a.Links,
 			&table.LsLink{
 				Local: table.LinkEndpoint{Node: a, IPv4: testLinkLocalIPv4}, Remote: table.LinkEndpoint{Node: b, IPv4: testLinkRemoteIPv4},
-				Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 1)}, AdminGroup: 0b0001,
+				Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 1)}, ASLA: flexASLA(table.LinkAttributes{Affinity: table.Affinity{0b0001}}),
 			},
 			&table.LsLink{
 				Local: table.LinkEndpoint{Node: a, IPv4: testLinkLocalIPv4}, Remote: table.LinkEndpoint{Node: c, IPv4: testLinkRemoteIPv4},
@@ -979,7 +979,7 @@ func TestCompute_FlexAlgo(t *testing.T) {
 		a.Links = append(a.Links,
 			&table.LsLink{
 				Local: table.LinkEndpoint{Node: a, IPv4: testLinkLocalIPv4}, Remote: table.LinkEndpoint{Node: b, IPv4: testLinkRemoteIPv4},
-				Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 1)}, SRLGs: []uint32{5},
+				Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 1)}, ASLA: flexASLA(table.LinkAttributes{SRLGs: []uint32{5}}),
 			},
 			&table.LsLink{
 				Local: table.LinkEndpoint{Node: a, IPv4: testLinkLocalIPv4}, Remote: table.LinkEndpoint{Node: c, IPv4: testLinkRemoteIPv4},
@@ -995,6 +995,115 @@ func TestCompute_FlexAlgo(t *testing.T) {
 		got, err := cspf.Compute(ted, cspf.Request{Src: "A", Dst: "B", Plane: planeFlexAlgo})
 		require.NoError(t, err)
 		assert.Equal(t, []table.Segment{mplsSeg(12), mplsSeg(11)}, got, "the SRLG-tagged direct link must be excluded")
+	})
+
+	t.Run("legacy top-level attributes do not constrain Flex-Algo", func(t *testing.T) {
+		t.Parallel()
+
+		fad := &table.FlexAlgoDefinition{Algorithm: flexAlgo128, MetricTypeKnown: true, Priority: 100, ExcludeAny: table.Affinity{0b0001}, ExcludeSRLG: []uint32{5}}
+		a := flexAlgoSRMPLSNode("A", 0, 10, fad)
+		b := flexAlgoSRMPLSNode("B", 1, 11, fad)
+		a.Links = append(a.Links, &table.LsLink{
+			Local: table.LinkEndpoint{Node: a, IPv4: testLinkLocalIPv4}, Remote: table.LinkEndpoint{Node: b, IPv4: testLinkRemoteIPv4},
+			Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 1)}, AdminGroup: 0b0001, SRLGs: []uint32{5},
+		})
+		ted := buildTED(a, b)
+
+		got, err := cspf.Compute(ted, cspf.Request{Src: "A", Dst: "B", Plane: planeFlexAlgo})
+		require.NoError(t, err)
+		assert.Equal(t, []table.Segment{mplsSeg(11)}, got)
+	})
+
+	t.Run("a link with a malformed ASLA is pruned", func(t *testing.T) {
+		t.Parallel()
+
+		fad := flexAlgoFAD(0)
+		a := flexAlgoSRMPLSNode("A", 0, 10, fad)
+		b := flexAlgoSRMPLSNode("B", 1, 11, fad)
+		a.Links = append(a.Links, &table.LsLink{
+			Local: table.LinkEndpoint{Node: a, IPv4: testLinkLocalIPv4}, Remote: table.LinkEndpoint{Node: b, IPv4: testLinkRemoteIPv4},
+			Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 1)}, ASLAMalformed: true,
+		})
+		ted := buildTED(a, b)
+
+		_, err := cspf.Compute(ted, cspf.Request{Src: "A", Dst: "B", Plane: planeFlexAlgo})
+		require.Error(t, err)
+	})
+
+	t.Run("a link missing the FAD metric is pruned and no path is a topology limitation", func(t *testing.T) {
+		t.Parallel()
+
+		for name, tc := range map[string]struct {
+			metricType uint8
+			attrs      table.LinkAttributes
+			metrics    []*table.Metric
+		}{
+			"min-delay":  {metricType: 1, metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 1), table.NewMetric(table.MinDelayMetric, 1)}},
+			"TE metric":  {metricType: 2, attrs: table.LinkAttributes{MinDelay: new(uint32(1))}, metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 1), table.NewMetric(table.TEMetric, 1)}},
+			"IGP metric": {metricType: 0, metrics: nil},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
+				fad := flexAlgoFAD(tc.metricType)
+				a := flexAlgoSRMPLSNode("A", 0, 10, fad)
+				b := flexAlgoSRMPLSNode("B", 1, 11, fad)
+				a.Links = append(a.Links, &table.LsLink{
+					Local: table.LinkEndpoint{Node: a, IPv4: testLinkLocalIPv4}, Remote: table.LinkEndpoint{Node: b, IPv4: testLinkRemoteIPv4},
+					Metrics: tc.metrics, ASLA: flexASLA(tc.attrs),
+				})
+				ted := buildTED(a, b)
+
+				_, err := cspf.Compute(ted, cspf.Request{Src: "A", Dst: "B", Plane: planeFlexAlgo})
+				require.Error(t, err)
+
+				var topoErr *cspf.TopologyLimitationError
+				require.ErrorAs(t, err, &topoErr)
+				assert.Equal(t, "DESTINATION_UNREACHABLE", topoErr.Reason)
+			})
+		}
+	})
+
+	t.Run("a link missing the FAD metric is pruned and an alternate path is used", func(t *testing.T) {
+		t.Parallel()
+
+		for name, tc := range map[string]struct {
+			metricType uint8
+			with       table.LinkAttributes
+		}{
+			"min-delay": {metricType: 1, with: table.LinkAttributes{MinDelay: new(uint32(50))}},
+			"TE metric": {metricType: 2, with: table.LinkAttributes{TEMetric: new(uint32(50))}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
+				fad := flexAlgoFAD(tc.metricType)
+				a := flexAlgoSRMPLSNode("A", 0, 10, fad)
+				b := flexAlgoSRMPLSNode("B", 1, 11, fad)
+				c := flexAlgoSRMPLSNode("C", 2, 12, fad)
+				// The direct link has no ASLA metric for the FAD's Metric-Type, so it
+				// is excluded despite having the lowest IGP metric.
+				a.Links = append(a.Links,
+					&table.LsLink{
+						Local: table.LinkEndpoint{Node: a, IPv4: testLinkLocalIPv4}, Remote: table.LinkEndpoint{Node: b, IPv4: testLinkRemoteIPv4},
+						Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 1)}, ASLA: flexASLA(table.LinkAttributes{}),
+					},
+					&table.LsLink{
+						Local: table.LinkEndpoint{Node: a, IPv4: testLinkLocalIPv4}, Remote: table.LinkEndpoint{Node: c, IPv4: testLinkRemoteIPv4},
+						Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 1)}, ASLA: flexASLA(tc.with),
+					},
+				)
+				c.Links = append(c.Links, &table.LsLink{
+					Local: table.LinkEndpoint{Node: c, IPv4: testLinkLocalIPv4}, Remote: table.LinkEndpoint{Node: b, IPv4: testLinkRemoteIPv4},
+					Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 1)}, ASLA: flexASLA(tc.with),
+				})
+				ted := buildTED(a, b, c)
+
+				got, err := cspf.Compute(ted, cspf.Request{Src: "A", Dst: "B", Plane: planeFlexAlgo})
+				require.NoError(t, err)
+				assert.Equal(t, []table.Segment{mplsSeg(12), mplsSeg(11)}, got)
+			})
+		}
 	})
 
 	t.Run("a non-participating transit node is silently pruned", func(t *testing.T) {
@@ -1014,6 +1123,85 @@ func TestCompute_FlexAlgo(t *testing.T) {
 		var topoErr *cspf.TopologyLimitationError
 		require.ErrorAs(t, err, &topoErr)
 		assert.Equal(t, "DESTINATION_UNREACHABLE", topoErr.Reason, "the only path runs through a pruned node")
+	})
+
+	t.Run("a participating transit node without a SID for the algorithm is pruned", func(t *testing.T) {
+		t.Parallel()
+
+		fad := flexAlgoFAD(0)
+		a := flexAlgoSRMPLSNode("A", 0, 10, fad)
+		b := flexAlgoSRMPLSNode("B", 1, 11, fad)
+		// MID advertises SR-Algorithm 128 but has no Prefix-SID for it.
+		mid := srMPLSNode("MID", 2)
+		mid.SRAlgorithms = []table.Algorithm{table.AlgorithmSPF, flexAlgo128}
+		alt := flexAlgoSRMPLSNode("ALT", 3, 13, fad)
+
+		t.Run("an alternate path is selected", func(t *testing.T) {
+			t.Parallel()
+
+			aa, bb, m, al := cloneNode(a), cloneNode(b), cloneNode(mid), cloneNode(alt)
+			connectV4(aa, m, 1)
+			connectV4(m, bb, 1)
+			connectV4(aa, al, 10)
+			connectV4(al, bb, 10)
+
+			got, err := cspf.Compute(buildTED(aa, bb, m, al), cspf.Request{Src: "A", Dst: "B", Plane: planeFlexAlgo})
+			require.NoError(t, err)
+			assert.Equal(t, []table.Segment{mplsSeg(13), mplsSeg(11)}, got, "the cheaper path through MID must be pruned")
+		})
+
+		t.Run("the destination is unreachable without one", func(t *testing.T) {
+			t.Parallel()
+
+			aa, bb, m := cloneNode(a), cloneNode(b), cloneNode(mid)
+			connectV4(aa, m, 1)
+			connectV4(m, bb, 1)
+
+			_, err := cspf.Compute(buildTED(aa, bb, m), cspf.Request{Src: "A", Dst: "B", Plane: planeFlexAlgo})
+
+			var topoErr *cspf.TopologyLimitationError
+			require.ErrorAs(t, err, &topoErr)
+			assert.Equal(t, "DESTINATION_UNREACHABLE", topoErr.Reason)
+		})
+	})
+
+	t.Run("a FAD with unsupported content is a topology limitation", func(t *testing.T) {
+		t.Parallel()
+
+		fad := flexAlgoFAD(0)
+		fad.Unsupported = []string{"unknown FAD sub-TLV 1999"}
+		a := flexAlgoSRMPLSNode("A", 0, 10, fad)
+		b := flexAlgoSRMPLSNode("B", 1, 11, fad)
+		connectV4(a, b, 1)
+
+		_, err := cspf.Compute(buildTED(a, b), cspf.Request{Src: "A", Dst: "B", Plane: planeFlexAlgo})
+
+		var topoErr *cspf.TopologyLimitationError
+		require.ErrorAs(t, err, &topoErr)
+		assert.Equal(t, "FLEX_ALGO_UNSUPPORTED", topoErr.Reason)
+		assert.Contains(t, err.Error(), "unknown FAD sub-TLV 1999")
+	})
+
+	t.Run("an unsupported winning FAD is rejected without falling back to a lower-priority FAD", func(t *testing.T) {
+		t.Parallel()
+
+		winner := flexAlgoFAD(0)
+		winner.Priority = 200
+		winner.Unsupported = []string{"2 FAD TLVs for the algorithm; the definition cannot be reconstructed from BGP-LS"}
+
+		fallback := flexAlgoFAD(0)
+		fallback.Priority = 100
+
+		a := flexAlgoSRMPLSNode("A", 0, 10, winner)
+		b := flexAlgoSRMPLSNode("B", 1, 11, fallback)
+		connectV4(a, b, 1)
+
+		_, err := cspf.Compute(buildTED(a, b), cspf.Request{Src: "A", Dst: "B", Plane: planeFlexAlgo})
+
+		var topoErr *cspf.TopologyLimitationError
+		require.ErrorAs(t, err, &topoErr)
+		assert.Equal(t, "FLEX_ALGO_UNSUPPORTED", topoErr.Reason)
+		assert.Contains(t, err.Error(), "2 FAD TLVs")
 	})
 
 	t.Run("a non-participating source is a topology limitation", func(t *testing.T) {
@@ -1089,6 +1277,36 @@ func TestCompute_FlexAlgo(t *testing.T) {
 		assert.Equal(t, []table.Segment{srv6DefaultSeg("2001:db8::b")}, got)
 	})
 
+	t.Run("SRv6 node with a SID for the algorithm but no SR-Algorithm TLV is pruned", func(t *testing.T) {
+		t.Parallel()
+
+		fad := flexAlgoFAD(0)
+		srv6Node := func(id, sid string, algos []table.Algorithm) *table.LsNode {
+			return &table.LsNode{
+				RouterID:     id,
+				SRAlgorithms: algos,
+				SRv6SIDs:     []*table.LsSrv6SID{{Sids: []string{sid}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND, Algorithm: 128}, SIDStructure: &table.SIDStructure{LocalBlock: 32, LocalNode: 16, LocalFunc: 16}}},
+				FlexAlgoDefs: map[table.Algorithm]*table.FlexAlgoDefinition{flexAlgo128: fad},
+			}
+		}
+		a := srv6Node("A", "2001:db8::a", []table.Algorithm{flexAlgo128})
+		mid := srv6Node("MID", "2001:db8::c", []table.Algorithm{table.AlgorithmSPF}) // Has a Prefix-SID but does not advertise SR-Algorithm 128.
+		b := srv6Node("B", "2001:db8::b", []table.Algorithm{flexAlgo128})
+
+		connectV6(a, mid, 1)
+		connectV6(mid, b, 1)
+
+		ted := buildTED(a, b, mid)
+
+		plane := table.Plane{Family: table.AFIPv6, DataPlane: table.DPSRv6, Algorithm: flexAlgo128}
+		_, err := cspf.Compute(ted, cspf.Request{Src: "A", Dst: "B", Plane: plane})
+		require.Error(t, err)
+
+		var topoErr *cspf.TopologyLimitationError
+		require.ErrorAs(t, err, &topoErr)
+		assert.Equal(t, "DESTINATION_UNREACHABLE", topoErr.Reason)
+	})
+
 	t.Run("algorithm 0 computation is unaffected by Flex-Algo participation data", func(t *testing.T) {
 		t.Parallel()
 
@@ -1102,4 +1320,18 @@ func TestCompute_FlexAlgo(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []table.Segment{mplsSeg(1)}, got)
 	})
+}
+
+func flexASLA(attrs table.LinkAttributes) []*table.ASLA {
+	return []*table.ASLA{{
+		Applications: table.ApplicationMask{Standard: []byte{0x10, 0, 0, 0}},
+		Attributes:   attrs,
+	}}
+}
+
+func cloneNode(n *table.LsNode) *table.LsNode {
+	c := *n
+	c.Links = nil
+
+	return &c
 }

@@ -8,11 +8,11 @@ package table
 import (
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // Affinity is a variable-length administrative-group bitmask.
-// Index 0 contains bits 0–31 (RFC 9104); shorter masks are zero-extended
-// for comparison.
+// Index 0 contains bits 0–31; shorter masks are zero-extended for comparison.
 type Affinity []uint32
 
 func (g Affinity) wordAt(i int) uint32 {
@@ -75,8 +75,7 @@ type FlexAlgoDefinition struct {
 	Algorithm Algorithm
 	// MetricType is the raw Metric-Type octet (RFC 9350 §5.1).
 	MetricType uint8
-	// MetricTypeKnown is false for reserved Metric-Type values passed
-	// through by GoBGP.
+	// MetricTypeKnown is false for reserved Metric-Type values passed through by GoBGP.
 	MetricTypeKnown bool
 	// CalcType is the Calculation-Type (RFC 9350 §5.2); only SPF (0) is supported.
 	CalcType uint8
@@ -87,14 +86,22 @@ type FlexAlgoDefinition struct {
 	IncludeAll Affinity // RFC 9351 §3.3
 	// ExcludeSRLG lists SRLGs links must not carry (RFC 9351 §3.5).
 	ExcludeSRLG []uint32
-	// Flags is the raw FAD Flags sub-TLV (RFC 9351 §3.4). Not used in
-	// path computation; the M-flag requires FAPM, which Pola does not ingest.
+	// Flags is the raw FAD Flags sub-TLV (RFC 9351 §3.4). The M-flag requires FAPM,
+	// which Pola does not ingest.
 	Flags []byte
+	// Lists reasons the definition cannot be used safely. RFC 9350 §5.3
+	// requires the entire FAD to be understood; a non-empty list makes
+	// the winning definition unusable.
+	Unsupported []string
 }
 
-// ResolveMetricType validates the FAD metric parameters and returns the
-// corresponding TED metric.
+// ResolveMetricType validates the FAD and resolves its metric type.
 func (d *FlexAlgoDefinition) ResolveMetricType() (MetricType, error) {
+	if len(d.Unsupported) > 0 {
+		return UnspecifiedMetric, fmt.Errorf("Flex-Algo %s definition cannot be used: %s",
+			d.Algorithm, strings.Join(d.Unsupported, "; "))
+	}
+
 	if d.CalcType != flexAlgoCalcTypeSPF {
 		return UnspecifiedMetric, fmt.Errorf("Flex-Algo %s uses unsupported calculation type %d", d.Algorithm, d.CalcType)
 	}
@@ -115,13 +122,24 @@ func (d *FlexAlgoDefinition) ResolveMetricType() (MetricType, error) {
 	}
 }
 
-// PermitsLink reports whether l satisfies the definition's affinity and
-// SRLG constraints (RFC 9350 §6.2).
+// PermitsLink reports whether l satisfies the FAD's affinity and SRLG
+// constraints (RFC 9350 §13).
 func (d *FlexAlgoDefinition) PermitsLink(l *LsLink) bool {
-	ag := l.AffinityBits()
+	attrs, err := l.FlexAlgoAttributes()
+	if err != nil {
+		return false
+	}
+
+	ag := attrs.Affinity
 
 	if !d.ExcludeAny.IsZero() && ag.IntersectsAny(d.ExcludeAny) {
 		return false
+	}
+
+	for _, srlg := range d.ExcludeSRLG {
+		if slices.Contains(attrs.SRLGs, srlg) {
+			return false
+		}
 	}
 
 	if !d.IncludeAny.IsZero() && !ag.IntersectsAny(d.IncludeAny) {
@@ -130,12 +148,6 @@ func (d *FlexAlgoDefinition) PermitsLink(l *LsLink) bool {
 
 	if !d.IncludeAll.IsZero() && !ag.ContainsAll(d.IncludeAll) {
 		return false
-	}
-
-	for _, srlg := range d.ExcludeSRLG {
-		if slices.Contains(l.SRLGs, srlg) {
-			return false
-		}
 	}
 
 	return true

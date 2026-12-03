@@ -1782,3 +1782,30 @@ func TestCandidatePathFromPB_DynamicAlgorithmOverflow(t *testing.T) {
 	})
 	require.Error(t, err)
 }
+
+func TestCreateLsLink_ASLA(t *testing.T) {
+	t.Parallel()
+
+	te, minDelay := uint32(0), uint32(15)
+	local, remote := table.NewLsNode(65000, "1.1.1.1"), table.NewLsNode(65000, "2.2.2.2")
+
+	got, err := createLsLink(local, remote, &pb.LsLink{
+		AslaMalformed: true,
+		Asla: []*pb.LsApplicationAttributes{{
+			StandardApplications: []byte{0x10, 0, 0, 0},
+			Affinity:             []uint32{1, 2},
+			Srlgs:                []uint32{9},
+			TeMetric:             &te,
+			MinDelay:             &minDelay,
+		}},
+	})
+	require.NoError(t, err)
+
+	assert.True(t, got.ASLAMalformed)
+	require.Len(t, got.ASLA, 1)
+	assert.Equal(t, []byte{0x10, 0, 0, 0}, got.ASLA[0].Applications.Standard)
+	assert.Equal(t, table.Affinity{1, 2}, got.ASLA[0].Attributes.Affinity)
+	assert.Equal(t, &te, got.ASLA[0].Attributes.TEMetric, "an advertised zero must stay distinct from absent")
+	assert.Nil(t, got.ASLA[0].Attributes.Delay)
+	assert.Equal(t, &minDelay, got.ASLA[0].Attributes.MinDelay)
+}

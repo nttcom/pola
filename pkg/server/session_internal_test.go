@@ -290,7 +290,7 @@ func TestSRPolicyIntent_AttachedOnCreationBySRPID(t *testing.T) {
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), nil, 0)
 	sr := newTestStateReport(t, 1, 7)
 
-	ss.rememberSRPolicyIntent(7, table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
+	ss.rememberSRPolicyIntent(7, "", table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
 
 	require.NoError(t, ss.handleStateReport(sr, pcep.NewPCRptMessage()))
 
@@ -306,7 +306,7 @@ func TestUpdateOrCreatePolicy_ColorAndPreferenceFollowReport(t *testing.T) {
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), nil, 0)
 	sr := newTestStateReport(t, 1, 7)
 
-	ss.rememberSRPolicyIntent(7, table.CandidatePath{Preference: new(uint32(200)), Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
+	ss.rememberSRPolicyIntent(7, "", table.CandidatePath{Preference: new(uint32(200)), Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
 
 	require.NoError(t, ss.updateOrCreatePolicy(sr, sr.EroObject.ToSegmentList(), new(uint32(0)), new(uint32(0)), table.PolicyUp))
 
@@ -331,7 +331,7 @@ func TestSRPolicyIntent_AttachedOnUpdateBySRPID(t *testing.T) {
 
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), nil, 0)
 
-	ss.rememberSRPolicyIntent(1, table.CandidatePath{Explicit: &table.ExplicitPath{}})
+	ss.rememberSRPolicyIntent(1, "", table.CandidatePath{Explicit: &table.ExplicitPath{}})
 
 	sr := newTestStateReport(t, 1, 1)
 	require.NoError(t, ss.handleStateReport(sr, pcep.NewPCRptMessage()))
@@ -341,7 +341,7 @@ func TestSRPolicyIntent_AttachedOnUpdateBySRPID(t *testing.T) {
 	require.NotNil(t, policy.CandidatePath.Explicit, "initial policy intent")
 
 	// A PCRpt for the same PLSP-ID takes the update path and must pick up the new intent.
-	ss.rememberSRPolicyIntent(2, table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
+	ss.rememberSRPolicyIntent(2, "", table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
 
 	sr2 := newTestStateReport(t, 1, 2)
 	require.NoError(t, ss.handleStateReport(sr2, pcep.NewPCRptMessage()))
@@ -371,8 +371,8 @@ func TestSRPolicyIntent_IndependentPerSRPID(t *testing.T) {
 
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), nil, 0)
 
-	ss.rememberSRPolicyIntent(1, table.CandidatePath{Explicit: &table.ExplicitPath{}})
-	ss.rememberSRPolicyIntent(2, table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
+	ss.rememberSRPolicyIntent(1, "", table.CandidatePath{Explicit: &table.ExplicitPath{}})
+	ss.rememberSRPolicyIntent(2, "", table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
 
 	// SRP-ID 2's PCRpt arrives first and must only consume intent 2.
 	srB := newTestStateReport(t, 20, 2)
@@ -399,7 +399,7 @@ func TestSRPolicyIntent_UnsolicitedPCRptDoesNotConsume(t *testing.T) {
 	t.Parallel()
 
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), nil, 0)
-	ss.rememberSRPolicyIntent(1, table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
+	ss.rememberSRPolicyIntent(1, "", table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
 
 	sr := newTestStateReport(t, 1, 0)
 	require.NoError(t, ss.handleStateReport(sr, pcep.NewPCRptMessage()))
@@ -421,7 +421,7 @@ func TestSRPolicyIntent_ClearedOnRFlagDelete(t *testing.T) {
 	sr := newTestStateReport(t, 1, 0)
 	require.NoError(t, ss.handleStateReport(sr, pcep.NewPCRptMessage()))
 
-	ss.rememberSRPolicyIntent(5, table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
+	ss.rememberSRPolicyIntent(5, "", table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
 
 	del := newTestStateReport(t, 1, 5)
 	del.LSPObject.RFlag = true
@@ -438,8 +438,8 @@ func TestHandlePCErr_ForgetsReportedSRPIDIntents(t *testing.T) {
 	t.Parallel()
 
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), nil, 0)
-	ss.rememberSRPolicyIntent(1, table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
-	ss.rememberSRPolicyIntent(2, table.CandidatePath{Explicit: &table.ExplicitPath{}})
+	ss.rememberSRPolicyIntent(1, "", table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
+	ss.rememberSRPolicyIntent(2, "", table.CandidatePath{Explicit: &table.ExplicitPath{}})
 
 	pcerrMessage := pcep.NewPCErrMessage(1, 1, nil)
 	pcerrMessage.SRPs = []*pcep.SrpObject{{SrpID: 1}}
@@ -499,7 +499,7 @@ func TestCloseSession_ClearsSRPolicyIntents(t *testing.T) {
 	})
 
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), server, logger.NewNop(), nil, 0)
-	ss.rememberSRPolicyIntent(1, table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
+	ss.rememberSRPolicyIntent(1, "", table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
 
 	s := &Server{sessionList: []*Session{ss}, logger: logger.NewNop()}
 	s.closeSession(ss)
@@ -584,7 +584,7 @@ func TestAllocateSRPID_SkipsReservedValues(t *testing.T) {
 	ss.srpIDHead = math.MaxUint32 - 1
 
 	for i, want := range []uint32{math.MaxUint32 - 1, 1, 2} {
-		got, err := ss.allocateSRPID(table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
+		got, err := ss.allocateSRPID("", table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
 		require.NoErrorf(t, err, "allocation %d", i)
 		require.NotContainsf(t, []uint32{0, math.MaxUint32}, got, "allocation %d: got reserved SRP-ID", i)
 		assert.Equalf(t, want, got, "allocation %d", i)
@@ -687,8 +687,8 @@ func TestSweepExpiredSRPolicyIntents_KeepsUnrelatedIntent(t *testing.T) {
 	t.Parallel()
 
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), nil, 0)
-	ss.rememberSRPolicyIntent(1, table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
-	ss.rememberSRPolicyIntent(2, table.CandidatePath{Explicit: &table.ExplicitPath{}})
+	ss.rememberSRPolicyIntent(1, "", table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
+	ss.rememberSRPolicyIntent(2, "", table.CandidatePath{Explicit: &table.ExplicitPath{}})
 
 	_, ok := ss.takeSRPolicyIntent(1)
 	require.True(t, ok, "expected intent 1 to be present before consuming it")
@@ -709,7 +709,7 @@ func TestIntentSweep_RunsInBackgroundAndStopsCleanly(t *testing.T) {
 	ss.startIntentSweep()
 	defer ss.stopIntentSweep()
 
-	ss.rememberSRPolicyIntent(1, table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
+	ss.rememberSRPolicyIntent(1, "", table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
 
 	require.Eventually(t, func() bool {
 		return !ss.srPolicyIntentExists(1)
@@ -720,7 +720,7 @@ func TestRememberSRPolicyIntent_IgnoresReservedSRPID(t *testing.T) {
 	t.Parallel()
 
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), nil, 0)
-	ss.rememberSRPolicyIntent(0, table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
+	ss.rememberSRPolicyIntent(0, "", table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
 	assert.False(t, ss.srPolicyIntentExists(0))
 }
 
@@ -777,7 +777,7 @@ func TestIntentSweep_ConcurrentWithIntentConsumption(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := uint32(1); i <= 20; i++ {
 		wg.Go(func() {
-			ss.rememberSRPolicyIntent(i, table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
+			ss.rememberSRPolicyIntent(i, "", table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
 			time.Sleep(time.Millisecond)
 			ss.takeSRPolicyIntent(i)
 		})
@@ -810,13 +810,13 @@ func TestAllocateSRPID_SkipsInUseIDsOnWraparound(t *testing.T) {
 	ss.srpIDHead = math.MaxUint32 - 1
 
 	// Pre-occupy SRP-ID 1 so the wraparound scan must skip over it.
-	ss.rememberSRPolicyIntent(1, table.CandidatePath{Explicit: &table.ExplicitPath{}})
+	ss.rememberSRPolicyIntent(1, "", table.CandidatePath{Explicit: &table.ExplicitPath{}})
 
-	got, err := ss.allocateSRPID(table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
+	got, err := ss.allocateSRPID("", table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
 	require.NoError(t, err, "allocation 1")
 	require.Equal(t, uint32(math.MaxUint32-1), got, "allocation 1")
 
-	got, err = ss.allocateSRPID(table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
+	got, err = ss.allocateSRPID("", table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
 	require.NoError(t, err, "allocation 2")
 	assert.Equal(t, uint32(2), got, "allocation 2: SRP-ID 1 is still in use and must be skipped")
 
@@ -829,10 +829,10 @@ func TestAllocateSRPID_ErrorsWhenExhausted(t *testing.T) {
 
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), nil, 0)
 	ss.srpIDMax = 3 // valid range is [1, 2]; 0 and 3 are reserved.
-	ss.rememberSRPolicyIntent(1, table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
-	ss.rememberSRPolicyIntent(2, table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
+	ss.rememberSRPolicyIntent(1, "", table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
+	ss.rememberSRPolicyIntent(2, "", table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
 
-	_, err := ss.allocateSRPID(table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
+	_, err := ss.allocateSRPID("", table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
 	assert.Error(t, err, "expected an error when every non-reserved SRP-ID is in use")
 }
 
@@ -841,8 +841,8 @@ func TestSendPCInitiate_ErrorsWhenSRPIDExhausted(t *testing.T) {
 
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), nil, 0)
 	ss.srpIDMax = 3
-	ss.rememberSRPolicyIntent(1, table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
-	ss.rememberSRPolicyIntent(2, table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
+	ss.rememberSRPolicyIntent(1, "", table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
+	ss.rememberSRPolicyIntent(2, "", table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
 
 	srPolicy := table.SRPolicy{
 		Name:          "srp-id-exhausted",
@@ -859,8 +859,8 @@ func TestSendPCUpdate_ErrorsWhenSRPIDExhausted(t *testing.T) {
 
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), nil, 0)
 	ss.srpIDMax = 3
-	ss.rememberSRPolicyIntent(1, table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
-	ss.rememberSRPolicyIntent(2, table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
+	ss.rememberSRPolicyIntent(1, "", table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
+	ss.rememberSRPolicyIntent(2, "", table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
 
 	srPolicy := table.SRPolicy{
 		Name:          "srp-id-exhausted",
@@ -3767,7 +3767,7 @@ func TestReceivePCEPMessage_ProcessesMessagesThenReturnsOnClose(t *testing.T) {
 	})
 
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), server, logger.NewNop(), nil, 0)
-	ss.rememberSRPolicyIntent(9, table.CandidatePath{Explicit: &table.ExplicitPath{}})
+	ss.rememberSRPolicyIntent(9, "", table.CandidatePath{Explicit: &table.ExplicitPath{}})
 
 	keepaliveMessage := pcep.NewKeepaliveMessage()
 	writeMessage(t, client, keepaliveMessage)
@@ -4876,6 +4876,15 @@ func TestComputePathFromTED_FlexAlgoIgnoresSelectMetricType(t *testing.T) {
 	for _, n := range []*table.LsNode{srcNode, dstNode} {
 		n.SRAlgorithms = []table.Algorithm{0, 128}
 		n.FlexAlgoDefs = map[table.Algorithm]*table.FlexAlgoDefinition{128: fad}
+
+		for _, l := range n.Links {
+			te := uint32(10)
+			l.ASLA = []*table.ASLA{{
+				Applications: table.ApplicationMask{Standard: []byte{0x10, 0, 0, 0}},
+				Attributes:   table.LinkAttributes{TEMetric: &te},
+			}}
+		}
+
 		n.Prefixes[0].SIDs = append(n.Prefixes[0].SIDs, table.PrefixSID{Algorithm: 128, Index: n.Prefixes[0].SIDs[0].Index + 100})
 	}
 
@@ -6507,4 +6516,171 @@ func TestRejectOnUnsupportedSRv6MSDType_IgnoresOtherCapabilities(t *testing.T) {
 
 	require.NoError(t, ss.rejectOnUnsupportedSRv6MSDType(caps))
 	assert.Empty(t, conn.writes())
+}
+
+type flexAlgoReportFixture struct {
+	ss         *Session
+	pcc        net.Conn
+	intentPath table.CandidatePath
+	src, dst   netip.Addr
+}
+
+func newFlexAlgoReportSession(t *testing.T) flexAlgoReportFixture {
+	t.Helper()
+
+	srcAddr := netip.MustParseAddr("10.0.0.1")
+	dstAddr := netip.MustParseAddr("10.0.0.2")
+	srcNode, dstNode := newLinkedSRMPLSNodes(srcAddr, dstAddr, 10)
+	fad := &table.FlexAlgoDefinition{Algorithm: 128, MetricType: 2, MetricTypeKnown: true, Priority: 100}
+
+	for _, n := range []*table.LsNode{srcNode, dstNode} {
+		n.SRAlgorithms = []table.Algorithm{0, 128}
+		n.FlexAlgoDefs = map[table.Algorithm]*table.FlexAlgoDefinition{128: fad}
+
+		for _, l := range n.Links {
+			te := uint32(10)
+			l.ASLA = []*table.ASLA{{
+				Applications: table.ApplicationMask{Standard: []byte{0x10, 0, 0, 0}},
+				Attributes:   table.LinkAttributes{TEMetric: &te},
+			}}
+		}
+
+		n.Prefixes[0].SIDs = append(n.Prefixes[0].SIDs, table.PrefixSID{Algorithm: 128, Index: n.Prefixes[0].SIDs[0].Index + 100})
+	}
+
+	ted := &table.LsTED{Nodes: map[string]*table.LsNode{srcNode.RouterID: srcNode, dstNode.RouterID: dstNode}}
+
+	server, client := newTCPConnPair(t)
+	t.Cleanup(func() {
+		assert.NoError(t, server.Close())
+		assert.NoError(t, client.Close())
+	})
+
+	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), server, logger.NewNop(), ted, 0)
+	ss.commitPeerOpen(OpenParams{SessionID: 1, Keepalive: 30, DeadTimer: 120}, pcep.RFCCompliant,
+		[]pcep.CapabilityInterface{pcep.NewSRPCECapability(true, false, 0)})
+
+	cp := table.CandidatePath{Dynamic: &table.DynamicPath{
+		Plane: table.Plane{Family: table.AFIPv4, DataPlane: table.DPSRMPLS, Algorithm: 128},
+	}}
+
+	return flexAlgoReportFixture{ss: ss, pcc: client, intentPath: cp, src: srcAddr, dst: dstAddr}
+}
+
+func newFlexAlgoReport(t *testing.T, srpID uint32, src, dst netip.Addr) *pcep.StateReport {
+	t.Helper()
+
+	sr := newTestStateReport(t, 1, srpID)
+	sr.LSPObject.SrcAddr = src
+	matchAssociationSourceToSender(sr)
+	sr.LSPObject.DstAddr = dst
+
+	return sr
+}
+
+// An early report for an initiated LSP must preserve the requested path
+// until the solicited response arrives.
+func TestHandleStateReport_ReportBeforePCInitiateResponseKeepsIntent(t *testing.T) {
+	t.Parallel()
+
+	f := newFlexAlgoReportSession(t)
+	ss, client, src, dst := f.ss, f.pcc, f.src, f.dst
+	ss.rememberSRPolicyIntent(7, "pe01-policy1", f.intentPath)
+
+	require.NoError(t, ss.handleStateReport(newFlexAlgoReport(t, 0, src, dst), pcep.NewPCRptMessage()))
+	assert.Equal(t, uint64(0), ss.Stats().UpdSent, "the early report must not trigger a recompute")
+
+	policy, found := ss.SearchSRPolicy(1)
+	require.True(t, found, "the reported LSP is still registered")
+	assert.Nil(t, policy.CandidatePath.Dynamic, "the intent is attached only by the solicited report")
+
+	require.NoError(t, ss.handleStateReport(newFlexAlgoReport(t, 7, src, dst), pcep.NewPCRptMessage()))
+	assert.Equal(t, uint64(0), ss.Stats().UpdSent)
+
+	policy, found = ss.SearchSRPolicy(1)
+	require.True(t, found)
+	require.NotNil(t, policy.CandidatePath.Dynamic)
+	assert.Equal(t, table.Algorithm(128), policy.CandidatePath.Dynamic.Plane.Algorithm)
+	assert.False(t, ss.initiationPending("pe01-policy1"), "the solicited report completes the initiation")
+
+	// A genuine unsolicited report afterwards recomputes with the stored intent.
+	require.NoError(t, ss.handleStateReport(newFlexAlgoReport(t, 0, src, dst), pcep.NewPCRptMessage()))
+	assert.Equal(t, uint64(1), ss.Stats().UpdSent)
+	require.NoError(t, readPCEPMessage(client))
+
+	policy, found = ss.SearchSRPolicy(1)
+	require.True(t, found)
+	assert.Equal(t, []table.Segment{table.NewSegmentSRMPLS(16102)}, policy.SegmentList,
+		"the Flex-Algo 128 SID, not the algorithm 0 one")
+}
+
+func TestHandleStateReport_UnsolicitedReportForOtherNameStillRecomputes(t *testing.T) {
+	t.Parallel()
+
+	f := newFlexAlgoReportSession(t)
+	ss, client, src, dst := f.ss, f.pcc, f.src, f.dst
+	ss.rememberSRPolicyIntent(7, "another-policy", f.intentPath)
+
+	policy := table.NewSRPolicy(1, "pe01-policy1", nil, src, dst, new(uint32(0)), nil, 0, table.PolicyUp)
+	policy.CandidatePath = f.intentPath
+	ss.srPolicies = append(ss.srPolicies, policy)
+
+	require.NoError(t, ss.handleStateReport(newFlexAlgoReport(t, 0, src, dst), pcep.NewPCRptMessage()))
+	assert.Equal(t, uint64(1), ss.Stats().UpdSent)
+	require.NoError(t, readPCEPMessage(client))
+}
+
+func TestHandleStateReport_RemovalDuringPendingInitiationIsHonored(t *testing.T) {
+	t.Parallel()
+
+	f := newFlexAlgoReportSession(t)
+	ss, src, dst := f.ss, f.src, f.dst
+	ss.rememberSRPolicyIntent(7, "pe01-policy1", f.intentPath)
+	require.NoError(t, ss.handleStateReport(newFlexAlgoReport(t, 0, src, dst), pcep.NewPCRptMessage()))
+
+	removal := newFlexAlgoReport(t, 0, src, dst)
+	removal.LSPObject.RFlag = true
+	require.NoError(t, ss.handleStateReport(removal, pcep.NewPCRptMessage()))
+
+	_, found := ss.SearchSRPolicy(1)
+	assert.False(t, found)
+}
+
+// An invalid early report must not fail the session or consume the intent.
+func TestHandleStateReport_InvalidReportBeforePCInitiateResponseIsIgnored(t *testing.T) {
+	t.Parallel()
+
+	f := newFlexAlgoReportSession(t)
+	ss, src, dst := f.ss, f.src, f.dst
+	ss.rememberSRPolicyIntent(7, "pe01-policy1", f.intentPath)
+
+	early := newFlexAlgoReport(t, 0, src, dst)
+	early.EroObject = nil
+
+	require.NoError(t, ss.handleStateReport(early, pcep.NewPCRptMessage()))
+
+	_, found := ss.SearchSRPolicy(1)
+	assert.False(t, found, "a report without a segment list is not registered")
+	assert.True(t, ss.initiationPending("pe01-policy1"), "the intent waits for the solicited report")
+}
+
+func TestUpdateOrCreatePolicy_StaleReportKeepsIntent(t *testing.T) {
+	t.Parallel()
+
+	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), nil, 0)
+
+	early := newTestStateReport(t, 1, 0)
+	early.LSPObject.LSPID = 5
+	require.NoError(t, ss.updateOrCreatePolicy(early, early.EroObject.ToSegmentList(), nil, new(uint32(100)), table.PolicyUp))
+
+	ss.rememberSRPolicyIntent(7, "", table.CandidatePath{Dynamic: &table.DynamicPath{Metric: table.TEMetric}})
+
+	ack := newTestStateReport(t, 1, 7)
+	ack.LSPObject.LSPID = 4
+	require.NoError(t, ss.updateOrCreatePolicy(ack, ack.EroObject.ToSegmentList(), nil, new(uint32(200)), table.PolicyUp))
+
+	policy, found := ss.SearchSRPolicy(1)
+	require.True(t, found)
+	require.NotNil(t, policy.CandidatePath.Dynamic, "intent lost by stale report")
+	assert.Equal(t, new(uint32(100)), policy.CandidatePath.Preference, "newer reported preference must be kept")
 }

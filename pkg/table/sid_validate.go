@@ -261,6 +261,7 @@ func (idx *SIDIndex) nextHopNAI(owner string, n segmentNAI) (string, error) {
 	return ownerUnknown, nil
 }
 
+// A Prefix-SID index requires an SRGB to derive its label.
 func (idx *SIDIndex) addNodePrefixSIDs(node *LsNode) {
 	// Without an SRGB, a Prefix-SID index cannot be mapped to a label.
 	if node.SrgbBegin == 0 {

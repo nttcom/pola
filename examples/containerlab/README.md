@@ -16,8 +16,7 @@ sudo bash -c "$(curl -sL https://get.containerlab.dev)"
 
 ### Cisco XRd
 
-Used by `sr-mpls-explicit-path`, `srv6-usid-dynamic-path` and
-`srv6-usid-dynamic-path-loose-source-routing-sfc`.
+Used by `sr-mpls-explicit-path`, `srv6-usid-dynamic-path`, `srv6-usid-dynamic-path-loose-source-routing-sfc`, `flex-algo-sr-mpls` and `flex-algo-srv6-usid`.
 
 Configure sysctl on host
 
@@ -93,4 +92,4 @@ sudo modprobe mpls_iptunnel
 * Router and network OS images are pinned to tested versions.
 * The Pola helper uses `ghcr.io/nttcom/pola:latest-debug` because the topologies run `ip` in `exec` blocks and expect a shell for troubleshooting, which the slim `latest` image does not provide.
 * Generic utility nodes may use upstream convenience images such as `wbitt/network-multitool:latest` when no project-maintained runtime image exists.
-* The SRv6 dynamic-path examples rely on mounted GoBGP binaries inside `wbitt/network-multitool:latest` helper nodes.
+* SRv6 dynamic-path and Flex-Algo examples use mounted GoBGP binaries in `wbitt/network-multitool:latest` helper nodes.

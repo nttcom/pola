@@ -8,6 +8,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 )
 
@@ -42,6 +43,10 @@ func writeTEDNodeBasicText(ew *errWriter, node tedNodeView) {
 
 	for _, d := range node.FlexAlgoDefs {
 		ew.printf("  Flex-Algo %d: MetricType: %d, CalcType: %d, Priority: %d\n", d.Algorithm, d.MetricType, d.CalcType, d.Priority)
+
+		if len(d.Unsupported) > 0 {
+			ew.printf("    Unsupported: %s\n", strings.Join(d.Unsupported, "; "))
+		}
 	}
 }
 
@@ -80,6 +85,8 @@ func writeTEDLinkText(ew *errWriter, link tedLinkView) {
 	ew.printf("      RemoteRouterID: %s\n", orNone(link.Remote.RouterID))
 	ew.printf("      AdminGroup: %d, ExtendedAdminGroup: %v, SRLGs: %v\n", link.AdminGroup, link.ExtendedAdminGroup, link.SRLGs)
 
+	writeTEDASLAText(ew, link)
+
 	ew.println("      Metrics:")
 
 	for _, m := range link.Metrics {
@@ -95,6 +102,26 @@ func writeTEDLinkText(ew *errWriter, link tedLinkView) {
 	for _, sid := range link.Srv6EndXSIDs {
 		writeTEDSrv6EndXSIDText(ew, sid)
 	}
+}
+
+func writeTEDASLAText(ew *errWriter, link tedLinkView) {
+	if link.ASLAMalformed {
+		ew.println("      ASLA: malformed")
+	}
+
+	for _, a := range link.ASLA {
+		ew.printf("      ASLA: SABM: %s, UDABM: %s\n", orNone(a.StandardApplications), orNone(a.UserDefinedApplications))
+		ew.printf("        Affinity: %v, SRLGs: %v\n", a.Affinity, a.SRLGs)
+		ew.printf("        TE: %s, Delay: %s, MinDelay: %s\n", optionalMetric(a.TEMetric), optionalMetric(a.Delay), optionalMetric(a.MinDelay))
+	}
+}
+
+func optionalMetric(v *uint32) string {
+	if v == nil {
+		return displayNone
+	}
+
+	return strconv.FormatUint(uint64(*v), 10)
 }
 
 func linkEndpointDisplay(e tedLinkEndpointView) string {

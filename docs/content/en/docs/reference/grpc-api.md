@@ -33,7 +33,7 @@ The API uses plaintext gRPC with no authentication. Expose it only on loopback o
 - `usidMode` in `polad.yaml` applies to SRv6 segments in explicit segment lists; see [SRv6]({{< ref "/docs/user/srv6#full-sid-and-usid" >}}).
 - LSP state is held in memory and is not persisted across `polad` restarts.
 - For v1 compatibility, SID-absent SR-MPLS segments use `sid` `"0"`, and requests with `sid_absent` but no `data_plane` are treated as SR-MPLS. v2 will remove this compatibility behavior: `sid` must be empty and `data_plane` must be explicit.
-- `DynamicPath.algorithm` selects the IGP algorithm: `0` (default SPF) or `128`-`255` (Flexible Algorithms, RFC 9350). A Flex-Algo request must not set `metric`. `LsNode.sr_algorithms` and `LsNode.flex_algo_defs` expose the Flex-Algo information learned from BGP-LS.
+- `DynamicPath.algorithm` selects the IGP algorithm: `0` (default SPF) or `128`-`255` (Flexible Algorithms, RFC 9350). A Flex-Algo request must not set `metric`. `LsNode.sr_algorithms` and `LsNode.flex_algo_defs` expose the Flex-Algo information learned from BGP-LS, and `LsLink.asla` and `LsLink.asla_malformed` expose the application-specific link attributes. Optional ASLA metric fields (`te_metric`, `delay`, `min_delay`) distinguish an advertised `0` from an absent metric.
 
 ## Errors
 

@@ -63,7 +63,8 @@ type Request struct {
 	Metric table.MetricType
 }
 
-// Compute returns the segment list for req.
+// Compute returns the segment list for req, computing each waypoint section
+// in order. Flex-Algo prunes ineligible nodes and links (RFC 9350 §13).
 func Compute(ted *table.LsTED, req Request) ([]table.Segment, error) {
 	if ted == nil {
 		return nil, errors.New("ted is nil")
@@ -74,6 +75,7 @@ func Compute(ted *table.LsTED, req Request) ([]table.Segment, error) {
 		return nil, err
 	}
 
+	// Validate all waypoints before computing any section.
 	for _, wp := range req.Waypoints {
 		if _, ok := nodeInTED(ted.Nodes, wp.RouterID); !ok {
 			return nil, invalidInputf("waypoint router %s not found in TED", wp.RouterID)
@@ -94,9 +96,8 @@ func Compute(ted *table.LsTED, req Request) ([]table.Segment, error) {
 		prev = wp.RouterID
 	}
 
-	// The final leg has no explicit SID override, so spf already includes the
-	// destination node segment when one exists. Do not append another segment:
-	// buildWaypointSegment would produce one even for a zero-hop src==dst path.
+	// spf includes the destination SID when present. Do not append another one;
+	// buildWaypointSegment would also add one for a zero-hop path.
 	finalSegs, err := spf(prev, req.Dst, profile, ted.Nodes)
 	if err != nil {
 		return nil, fmt.Errorf("CSPF failed between %s and %s: %w", prev, req.Dst, err)
@@ -174,7 +175,14 @@ func (p profile) linkEligible(local *table.LsNode, l *table.LsLink) bool {
 		return true
 	}
 
-	return p.fad.PermitsLink(l)
+	if !p.fad.PermitsLink(l) {
+		return false
+	}
+
+	// Links lacking the FAD's metric are pruned (RFC 9350 §13).
+	_, err := l.FlexAlgoMetric(p.metric)
+
+	return err == nil
 }
 
 func validateMetricType(metric table.MetricType) error {
@@ -411,10 +419,18 @@ func updateNeighborCosts(calcNodeID string, calculatingNodes map[string]*node, n
 	return nil
 }
 
-// relaxNeighborCost updates remoteNode's path if the path through calcNodeID
-// has a lower cost, or creates a new entry if none exists.
 func relaxNeighborCost(calcNodeID string, remoteNode *table.LsNode, link *table.LsLink, calculatingNodes map[string]*node, p profile) error {
-	metric, err := link.Metric(p.metric)
+	var (
+		metric uint32
+		err    error
+	)
+
+	if p.fad == nil {
+		metric, err = link.Metric(p.metric)
+	} else {
+		metric, err = link.FlexAlgoMetric(p.metric)
+	}
+
 	if err != nil {
 		return topologyLimitationf(reasonMetricNotCarried, "%w", err)
 	}

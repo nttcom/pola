@@ -427,6 +427,24 @@ message LsLink {
   uint32 admin_group = 10;
   repeated uint32 extended_admin_group = 11;
   repeated uint32 srlgs = 12;
+
+  // Application-Specific Link Attributes (RFC 9294).
+  repeated LsApplicationAttributes asla = 13;
+  bool asla_malformed = 14;
+}
+
+// One Application-Specific Link Attributes TLV (RFC 9294 §2).
+message LsApplicationAttributes {
+  // In standard_applications, bit 0 is the most significant bit of the
+  // first octet; bit 3 identifies Flex-Algo (RFC 9350 §12).
+  bytes standard_applications = 1;
+  bytes user_defined_applications = 2;
+  repeated uint32 affinity = 3;
+  repeated uint32 srlgs = 4;
+  optional uint32 te_metric = 5;
+  optional uint32 delay = 6;
+  optional uint32 min_delay = 7;
+  bool affinity_extended = 8;
 }
 
 // Flexible Algorithm Definition (RFC 9351 §3).
@@ -441,6 +459,8 @@ message LsFlexAlgoDef {
   repeated uint32 include_all_affinity = 8;
   bytes definition_flags = 9;
   repeated uint32 exclude_srlg = 10;
+  // Reasons this definition is unsupported; empty when usable.
+  repeated string unsupported = 11;
 }
 
 message LsNode {

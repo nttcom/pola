@@ -6,6 +6,7 @@
 package pcep
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -505,7 +506,9 @@ func (tlv *SymbolicPathName) DecodeFromBytes(data []byte) error {
 		return errors.New("SymbolicPathName: invalid UTF-8")
 	}
 
-	tlv.Name = string(value)
+	// A PCC may include a C-style terminator in the TLV length. Strip it so
+	// the same name has a consistent representation.
+	tlv.Name = string(bytes.TrimRight(value, "\x00"))
 
 	return nil
 }

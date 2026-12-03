@@ -554,6 +554,7 @@ func convertFlexAlgoDefs(defs map[table.Algorithm]*table.FlexAlgoDefinition) []*
 			IncludeAllAffinity: d.IncludeAll,
 			DefinitionFlags:    d.Flags,
 			ExcludeSrlg:        d.ExcludeSRLG,
+			Unsupported:        d.Unsupported,
 		})
 	}
 
@@ -578,6 +579,19 @@ func convertLsLinks(links []*table.LsLink, lg *logger.Logger) []*pb.LsLink {
 	return result
 }
 
+func convertASLA(a *table.ASLA) *pb.LsApplicationAttributes {
+	return &pb.LsApplicationAttributes{
+		StandardApplications:    a.Applications.Standard,
+		UserDefinedApplications: a.Applications.UserDefined,
+		Affinity:                a.Attributes.Affinity,
+		AffinityExtended:        a.Attributes.AffinityExtended,
+		Srlgs:                   a.Attributes.SRLGs,
+		TeMetric:                a.Attributes.TEMetric,
+		Delay:                   a.Attributes.Delay,
+		MinDelay:                a.Attributes.MinDelay,
+	}
+}
+
 func buildLsLink(link *table.LsLink) *pb.LsLink {
 	pbLink := &pb.LsLink{
 		Local:              buildLsLinkEndpoint(link.Local),
@@ -586,6 +600,13 @@ func buildLsLink(link *table.LsLink) *pb.LsLink {
 		AdminGroup:         link.AdminGroup,
 		ExtendedAdminGroup: link.ExtendedAdminGroup,
 		Srlgs:              link.SRLGs,
+		AslaMalformed:      link.ASLAMalformed,
+	}
+
+	for _, a := range link.ASLA {
+		if a != nil {
+			pbLink.Asla = append(pbLink.Asla, convertASLA(a))
+		}
 	}
 
 	for _, adjSID := range link.AdjSids {

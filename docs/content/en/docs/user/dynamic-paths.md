@@ -100,19 +100,37 @@ SRv6 SID selection requires an exact algorithm match.
 
 Setting `algorithm` to a value in `128`-`255` computes the path over a Flexible Algorithm (RFC 9350) instead of the default SPF algorithm:
 
-- `metric` must not be set; the optimization metric comes from the Flexible Algorithm Definition (FAD) the IGP advertises via BGP-LS.
-- Only nodes that participate in the algorithm and have a node SID for it in the selected plane are eligible; other transit nodes are pruned, while an ineligible headend or endpoint fails with `FLEX_ALGO_NOT_PARTICIPATING`.
-- Links are additionally filtered by the FAD's Exclude-Any, Include-Any, Include-All administrative-group constraints and Exclude-SRLG constraint.
-- If no node advertises a FAD for the requested algorithm, the request fails with `FLEX_ALGO_DEFINITION_NOT_FOUND`.
-- If the winning FAD uses an unsupported Metric-Type or Calculation-Type, the request fails with `FLEX_ALGO_UNSUPPORTED`. Only Metric-Type 0 (IGP), 1 (minimum delay), and 2 (TE), and Calculation-Type 0 (SPF), are supported.
-- FAD Flags, FAPM (per-prefix metrics), and ASLA (application-specific link attributes) are not used, even if advertised.
+- `metric` must not be set; the FAD advertised via BGP-LS determines the optimization metric.
+- If no node advertises a FAD for the requested algorithm, the request fails with `FLEX_ALGO_DEFINITION_NOT_FOUND`. This check precedes headend SID validation for both SR-MPLS and SRv6.
+- Only nodes that advertise the algorithm in the SR-Algorithm TLV and have a node SID for it in the selected plane are eligible. A SID alone does not imply participation. Other transit nodes are pruned. A headend or endpoint that does not advertise the algorithm fails with `FLEX_ALGO_NOT_PARTICIPATING`; one that advertises it but lacks the required node SID fails with `TED_DATA_INCOMPLETE`.
+- Links are additionally filtered by the FAD's Exclude-Any, Include-Any, Include-All affinity constraints and Exclude-SRLG constraint.
+- If the winning FAD uses an unsupported Metric-Type or Calculation-Type, the request fails with `FLEX_ALGO_UNSUPPORTED`. See [Metric Types](#metric-types).
+- The winning FAD is unsupported if it contains unknown or repeated sub-TLVs, the FAD Unsupported sub-TLV (RFC 9351 §3.6), unsupported Flags bits, or content that Pola cannot fully validate. Multiple FAD TLVs for the same algorithm from one node also make that algorithm unsupported, without affecting the node's other algorithms. The error message lists the reasons.
+- The M-flag (bit 0 of the FAD Flags) is accepted but ignored. It makes inter-area and external prefix reachability use the Flex-Algo Prefix Metric (FAPM), which Pola does not read. Pola assumes the endpoints' Prefix-SIDs are intra-area. If the network relies on inter-area or external Flex-Algo prefixes with the M-flag set, Pola's path may differ from the routers' computation.
 
-The FAD winner election follows RFC 9350 §5.1: among nodes advertising the algorithm, the FAD with the highest Priority wins, with the highest router ID breaking ties.
+### FAD election
+
+The winning FAD follows RFC 9350 §5.3:
+
+- Every advertised FAD is considered, whether or not its advertiser participates in the algorithm.
+- The highest Priority wins, and the numerically highest router ID breaks ties (OSPF router IDs compare as IPv4 addresses, IS-IS system IDs by value).
+- RFC 9350 scopes FAD selection to an area (§5.3, §15.1). Pola's TED has no per-area or per-level partition, so its election considers all FADs in the TED.
+- Only the elected FAD is checked for support. An unsupported FAD that wins fails the request with `FLEX_ALGO_UNSUPPORTED`; Pola does not fall back to a lower-priority FAD. An unsupported FAD that loses the election has no effect.
+
+### Link attributes
+
+Flex-Algo uses only ASLAs (RFC 9294) whose Standard Application Bit Mask has the Flex-Algo bit set (RFC 9350 §12). The IGP metric is the one exception and comes from the top-level attribute.
+
+- An ASLA with both application masks empty is used only if no ASLA sets the Flex-Algo bit (RFC 8919 §4.2). If any Flex-Algo ASLA exists, empty-mask ASLAs are ignored, even for attributes the Flex-Algo ASLAs lack.
+- Where attributes conflict, Pola keeps the first value in the order of the ASLA TLVs in the BGP-LS attribute. RFC 8919 §4.2 recommends using the first advertisement in the lowest-numbered LSP, but BGP-LS does not preserve the LSP order.
+- A link without the metric the FAD requires is pruned. A delay or min-delay with the A-bit set is treated as not advertised.
+- A missing affinity fails an Include rule and passes an Exclude rule.
+- A link whose ASLA cannot be decoded is pruned and reported as `aslaMalformed` in the TED.
 
 ## Metric Types
 
-- `igp`, `te`, `delay`, and `hopcount` use the corresponding legacy (non-ASLA) link attributes or hop count.
-- `min-delay` uses the minimum unidirectional link delay (RFC 8570). It can be selected directly for default SPF and is also used by Flex-Algo Metric-Type 1.
+- Default SPF: `igp`, `te`, `delay`, and `hopcount` use the top-level link attributes or hop count. `min-delay` uses the minimum unidirectional link delay (RFC 8570).
+- Flex-Algo: the winning FAD selects the metric. Metric-Type 0 (IGP) uses the top-level IGP metric; Metric-Type 1 (minimum delay) and Metric-Type 2 (TE) use ASLA values (see [Link attributes](#link-attributes)). Only Calculation-Type 0 (SPF) is supported.
 
 ## Recomputation on reports
 

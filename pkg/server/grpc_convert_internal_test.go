@@ -520,3 +520,28 @@ func TestBuildCapability_SRPolicyCapabilityReportedByTLVType(t *testing.T) {
 	require.NotNil(t, c.GetUnknown())
 	assert.Equal(t, uint32(pcep.TLVSRPolicyCapability), c.GetUnknown().GetTlvType())
 }
+
+func TestBuildLsLink_ASLA(t *testing.T) {
+	t.Parallel()
+
+	te := uint32(0)
+	link := table.NewLsLink(table.NewLsNode(65000, testRouterID1), table.NewLsNode(65000, testRouterID2))
+	link.ASLAMalformed = true
+	link.ASLA = []*table.ASLA{nil, {
+		Applications: table.ApplicationMask{Standard: []byte{0x10, 0, 0, 0}, UserDefined: []byte{0x80, 0, 0, 0}},
+		Attributes:   table.LinkAttributes{Affinity: table.Affinity{3}, SRLGs: []uint32{7}, TEMetric: &te},
+	}}
+
+	got := buildLsLink(link)
+	assert.True(t, got.GetAslaMalformed())
+	require.Len(t, got.GetAsla(), 1, "nil entries are skipped")
+
+	a := got.GetAsla()[0]
+	assert.Equal(t, []byte{0x10, 0, 0, 0}, a.GetStandardApplications())
+	assert.Equal(t, []byte{0x80, 0, 0, 0}, a.GetUserDefinedApplications())
+	assert.Equal(t, []uint32{3}, a.GetAffinity())
+	assert.Equal(t, []uint32{7}, a.GetSrlgs())
+	require.NotNil(t, a.TeMetric)
+	assert.Equal(t, uint32(0), a.GetTeMetric())
+	assert.Nil(t, a.Delay)
+}

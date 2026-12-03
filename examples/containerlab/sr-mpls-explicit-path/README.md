@@ -19,9 +19,9 @@ prepare these images.
 
 ## Usage
 
-### Building a Lab Network
+### Start the Lab
 
-Start Containerlab network
+Deploy the Containerlab network:
 
 ```bash
 git clone https://github.com/nttcom/pola

@@ -344,6 +344,8 @@ func GetBGPlsNLRIs(ctx context.Context, client api.GoBgpServiceClient) ([]table.
 		},
 		Name:     "",
 		SortType: api.ListPathRequest_SORT_TYPE_PREFIX,
+		// GoBGP does not decode the ASLA TLV; see linkASLAFromAttributes.
+		EnableAttributeBinary: true,
 	}
 
 	stream, err := client.ListPath(ctx, req)
@@ -413,9 +415,9 @@ func findLsAttribute(path *api.Path) *api.Attribute_Ls {
 func convertByNlriType(nlri *api.LsAddrPrefix, lsAttr *api.Attribute_Ls, path *api.Path) ([]table.TEDElem, error) {
 	switch nlri.GetType() {
 	case api.LsNLRIType_LS_NLRI_TYPE_NODE:
-		return convertNode(nlri, lsAttr)
+		return convertNode(nlri, lsAttr, path)
 	case api.LsNLRIType_LS_NLRI_TYPE_LINK:
-		return convertLink(nlri, lsAttr)
+		return convertLink(nlri, lsAttr, path)
 	case api.LsNLRIType_LS_NLRI_TYPE_PREFIX_V4, api.LsNLRIType_LS_NLRI_TYPE_PREFIX_V6:
 		nlris, err := mpReachNlris(path)
 		if err != nil {
@@ -435,7 +437,7 @@ func convertByNlriType(nlri *api.LsAddrPrefix, lsAttr *api.Attribute_Ls, path *a
 	}
 }
 
-func convertNode(nlri *api.LsAddrPrefix, lsAttr *api.Attribute_Ls) ([]table.TEDElem, error) {
+func convertNode(nlri *api.LsAddrPrefix, lsAttr *api.Attribute_Ls, path *api.Path) ([]table.TEDElem, error) {
 	nodeAttr := lsAttr.Ls.GetNode()
 	if nodeAttr == nil {
 		return nil, errors.New("LS Node Attribute is nil")
@@ -446,10 +448,14 @@ func convertNode(nlri *api.LsAddrPrefix, lsAttr *api.Attribute_Ls) ([]table.TEDE
 		return nil, fmt.Errorf("failed to process LS Node NLRI: %w", err)
 	}
 
+	// GoBGP does not expose all FAD sub-TLVs, so inspect the raw attribute
+	// to identify unsupported definitions.
+	applyFlexAlgoUnsupported(lsNode, path.GetPattrsBinary())
+
 	return []table.TEDElem{lsNode}, nil
 }
 
-func convertLink(nlri *api.LsAddrPrefix, lsAttr *api.Attribute_Ls) ([]table.TEDElem, error) {
+func convertLink(nlri *api.LsAddrPrefix, lsAttr *api.Attribute_Ls, path *api.Path) ([]table.TEDElem, error) {
 	linkAttr := lsAttr.Ls.GetLink()
 	if linkAttr == nil {
 		return nil, errors.New("LS Link Attribute is nil")
@@ -458,6 +464,11 @@ func convertLink(nlri *api.LsAddrPrefix, lsAttr *api.Attribute_Ls) ([]table.TEDE
 	lsLink, err := getLsLink(nlri, linkAttr)
 	if err != nil {
 		return nil, fmt.Errorf("failed to process LS Link NLRI: %w", err)
+	}
+
+	// Keep TED synchronization intact; Flex-Algo excludes links with malformed ASLAs.
+	if lsLink.ASLA, err = linkASLAFromAttributes(path.GetPattrsBinary()); err != nil {
+		lsLink.ASLA, lsLink.ASLAMalformed = nil, true
 	}
 
 	return []table.TEDElem{lsLink}, nil
@@ -570,13 +581,16 @@ func srAlgorithmsFromAPI(raw []byte) []table.Algorithm {
 }
 
 // flexAlgoDefsFromAPI converts the FAD TLV (RFC 9351 §3).
-// GoBGP validates the algorithm range during decoding.
+// GoBGP returns all FAD TLVs after validating their algorithm range.
+// Multiple definitions for the same algorithm are unsupported; see
+// multipleFADReason.
 func flexAlgoDefsFromAPI(defs []*api.LsAttributeFlexAlgoDef) (map[table.Algorithm]*table.FlexAlgoDefinition, error) {
 	if len(defs) == 0 {
 		return nil, nil
 	}
 
 	out := make(map[table.Algorithm]*table.FlexAlgoDefinition, len(defs))
+	counts := make(map[table.Algorithm]int, len(defs))
 
 	for _, d := range defs {
 		algo, err := safecast.Uint8(d.GetAlgorithm(), "Flex-Algo algorithm")
@@ -599,6 +613,8 @@ func flexAlgoDefsFromAPI(defs []*api.LsAttributeFlexAlgoDef) (map[table.Algorith
 			return nil, err
 		}
 
+		counts[table.Algorithm(algo)]++
+
 		out[table.Algorithm(algo)] = &table.FlexAlgoDefinition{
 			Algorithm:       table.Algorithm(algo),
 			MetricType:      metricType,
@@ -610,6 +626,14 @@ func flexAlgoDefsFromAPI(defs []*api.LsAttributeFlexAlgoDef) (map[table.Algorith
 			IncludeAll:      table.Affinity(d.GetIncludeAllAffinity()),
 			ExcludeSRLG:     d.GetExcludeSrlg(),
 			Flags:           d.GetDefinitionFlags(),
+		}
+	}
+
+	// The map retains only the last FAD, which may be partial or empty.
+	// A duplicate must not be treated as a complete definition.
+	for algo, n := range counts {
+		if n > 1 {
+			out[algo].Unsupported = []string{multipleFADReason(n)}
 		}
 	}
 
