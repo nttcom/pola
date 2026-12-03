@@ -485,6 +485,18 @@ func TestSIDStructure_Validate(t *testing.T) {
 	}
 }
 
+func TestNewSegmentSRv6FromLsSrv6SID_NoSIDsAvailable(t *testing.T) {
+	t.Parallel()
+
+	sid := table.SRv6SID(netip.MustParseAddr("2001:db8::1"))
+
+	_, err := table.NewSegmentSRv6FromLsSrv6SID(sid, nil)
+	require.EqualError(t, err, "no SRv6 SIDs available")
+
+	_, err = table.NewSegmentSRv6FromLsSrv6SID(sid, &table.LsSrv6SID{})
+	require.EqualError(t, err, "no SRv6 SIDs available")
+}
+
 func TestNewSegmentSRv6WithNodeInfo(t *testing.T) {
 	t.Parallel()
 
@@ -572,12 +584,21 @@ func TestNewSegmentSRv6WithNodeInfo(t *testing.T) {
 			node:    &table.LsNode{},
 			wantErr: true,
 		},
+		{
+			name: "algorithm mismatch is rejected",
+			node: &table.LsNode{
+				SRv6SIDs: []*table.LsSrv6SID{
+					{Sids: []string{testSRv6Addr}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND, Algorithm: 128}},
+				},
+			},
+			wantErr: true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := table.NewSegmentSRv6WithNodeInfo(table.SRv6SID(netip.MustParseAddr("2001:db8::1")), tt.node)
+			got, err := table.NewSegmentSRv6WithNodeInfo(table.SRv6SID(netip.MustParseAddr("2001:db8::1")), tt.node, table.AlgorithmSPF)
 			if tt.wantErr {
 				assert.Error(t, err)
 				return

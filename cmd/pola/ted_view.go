@@ -12,14 +12,16 @@ import (
 )
 
 type tedNodeView struct {
-	ASN        uint32           `json:"asn"`
-	RouterID   string           `json:"routerId"`
-	Hostname   string           `json:"hostname"`
-	IsisAreaID string           `json:"isisAreaId"`
-	Srgb       srgbView         `json:"srgb"`
-	Prefixes   []tedPrefixView  `json:"prefixes"`
-	Links      []tedLinkView    `json:"links"`
-	SRv6SIDs   []tedSrv6SIDView `json:"srv6Sids"`
+	ASN          uint32               `json:"asn"`
+	RouterID     string               `json:"routerId"`
+	Hostname     string               `json:"hostname"`
+	IsisAreaID   string               `json:"isisAreaId"`
+	Srgb         srgbView             `json:"srgb"`
+	Prefixes     []tedPrefixView      `json:"prefixes"`
+	Links        []tedLinkView        `json:"links"`
+	SRv6SIDs     []tedSrv6SIDView     `json:"srv6Sids"`
+	SRAlgorithms []uint8              `json:"srAlgorithms,omitempty"`
+	FlexAlgoDefs []tedFlexAlgoDefView `json:"flexAlgoDefs,omitempty"`
 }
 
 type srgbView struct {
@@ -28,16 +30,36 @@ type srgbView struct {
 }
 
 type tedPrefixView struct {
-	Prefix   string  `json:"prefix"`
-	SidIndex *uint32 `json:"sidIndex,omitempty"`
+	Prefix string             `json:"prefix"`
+	SIDs   []tedPrefixSIDView `json:"sids,omitempty"`
+}
+
+type tedPrefixSIDView struct {
+	Algorithm uint8  `json:"algorithm"`
+	Index     uint32 `json:"index"`
+}
+
+type tedFlexAlgoDefView struct {
+	Algorithm       uint8    `json:"algorithm"`
+	MetricType      uint8    `json:"metricType"`
+	MetricTypeKnown bool     `json:"metricTypeKnown"`
+	CalcType        uint8    `json:"calcType"`
+	Priority        uint8    `json:"priority"`
+	ExcludeAny      []uint32 `json:"excludeAny,omitempty"`
+	IncludeAny      []uint32 `json:"includeAny,omitempty"`
+	IncludeAll      []uint32 `json:"includeAll,omitempty"`
+	ExcludeSRLG     []uint32 `json:"excludeSrlg,omitempty"`
 }
 
 type tedLinkView struct {
-	Local        tedLinkEndpointView  `json:"local"`
-	Remote       tedLinkEndpointView  `json:"remote"`
-	Metrics      []tedMetricView      `json:"metrics"`
-	AdjSids      []tedAdjSidView      `json:"adjSids"`
-	Srv6EndXSIDs []tedSrv6EndXSIDView `json:"srv6EndXSids,omitempty"`
+	Local              tedLinkEndpointView  `json:"local"`
+	Remote             tedLinkEndpointView  `json:"remote"`
+	Metrics            []tedMetricView      `json:"metrics"`
+	AdjSids            []tedAdjSidView      `json:"adjSids"`
+	Srv6EndXSIDs       []tedSrv6EndXSIDView `json:"srv6EndXSids,omitempty"`
+	AdminGroup         uint32               `json:"adminGroup,omitempty"`
+	ExtendedAdminGroup []uint32             `json:"extendedAdminGroup,omitempty"`
+	SRLGs              []uint32             `json:"srlgs,omitempty"`
 }
 
 type tedLinkEndpointView struct {
@@ -99,15 +121,62 @@ func newTEDNodeViews(nodes map[string]*table.LsNode) []tedNodeView {
 
 func newTEDNodeView(node *table.LsNode) tedNodeView {
 	return tedNodeView{
-		ASN:        node.ASN,
-		RouterID:   node.RouterID,
-		Hostname:   node.Hostname,
-		IsisAreaID: node.IsisAreaID,
-		Srgb:       srgbView{Begin: node.SrgbBegin, End: node.SrgbEnd},
-		Prefixes:   newTEDPrefixViews(node.Prefixes),
-		Links:      newTEDLinkViews(node.Links),
-		SRv6SIDs:   newTEDSrv6SIDViews(node.SRv6SIDs),
+		ASN:          node.ASN,
+		RouterID:     node.RouterID,
+		Hostname:     node.Hostname,
+		IsisAreaID:   node.IsisAreaID,
+		Srgb:         srgbView{Begin: node.SrgbBegin, End: node.SrgbEnd},
+		Prefixes:     newTEDPrefixViews(node.Prefixes),
+		Links:        newTEDLinkViews(node.Links),
+		SRv6SIDs:     newTEDSrv6SIDViews(node.SRv6SIDs),
+		SRAlgorithms: newSRAlgorithmViews(node.SRAlgorithms),
+		FlexAlgoDefs: newFlexAlgoDefViews(node.FlexAlgoDefs),
 	}
+}
+
+func newSRAlgorithmViews(algos []table.Algorithm) []uint8 {
+	if len(algos) == 0 {
+		return nil
+	}
+
+	views := make([]uint8, 0, len(algos))
+	for _, a := range algos {
+		views = append(views, uint8(a))
+	}
+
+	return views
+}
+
+// newFlexAlgoDefViews sorts by algorithm for deterministic output.
+func newFlexAlgoDefViews(defs map[table.Algorithm]*table.FlexAlgoDefinition) []tedFlexAlgoDefView {
+	if len(defs) == 0 {
+		return nil
+	}
+
+	algos := make([]table.Algorithm, 0, len(defs))
+	for a := range defs {
+		algos = append(algos, a)
+	}
+
+	slices.Sort(algos)
+
+	views := make([]tedFlexAlgoDefView, 0, len(algos))
+	for _, a := range algos {
+		d := defs[a]
+		views = append(views, tedFlexAlgoDefView{
+			Algorithm:       uint8(d.Algorithm),
+			MetricType:      d.MetricType,
+			MetricTypeKnown: d.MetricTypeKnown,
+			CalcType:        d.CalcType,
+			Priority:        d.Priority,
+			ExcludeAny:      d.ExcludeAny,
+			IncludeAny:      d.IncludeAny,
+			IncludeAll:      d.IncludeAll,
+			ExcludeSRLG:     d.ExcludeSRLG,
+		})
+	}
+
+	return views
 }
 
 func newTEDPrefixViews(prefixes []*table.LsPrefix) []tedPrefixView {
@@ -118,9 +187,8 @@ func newTEDPrefixViews(prefixes []*table.LsPrefix) []tedPrefixView {
 		}
 
 		v := tedPrefixView{Prefix: p.Prefix.String()}
-		if p.HasPrefixSID() {
-			sidIndex := p.SidIndex
-			v.SidIndex = &sidIndex
+		for _, s := range p.SIDs {
+			v.SIDs = append(v.SIDs, tedPrefixSIDView{Algorithm: uint8(s.Algorithm), Index: s.Index})
 		}
 
 		views = append(views, v)
@@ -144,10 +212,13 @@ func newTEDLinkViews(links []*table.LsLink) []tedLinkView {
 
 func newTEDLinkView(l *table.LsLink) tedLinkView {
 	v := tedLinkView{
-		Local:   newTEDLinkEndpointView(l.Local),
-		Remote:  newTEDLinkEndpointView(l.Remote),
-		Metrics: newTEDMetricViews(l.Metrics),
-		AdjSids: newTEDAdjSidViews(l.AdjSids),
+		Local:              newTEDLinkEndpointView(l.Local),
+		Remote:             newTEDLinkEndpointView(l.Remote),
+		Metrics:            newTEDMetricViews(l.Metrics),
+		AdjSids:            newTEDAdjSidViews(l.AdjSids),
+		AdminGroup:         l.AdminGroup,
+		ExtendedAdminGroup: l.ExtendedAdminGroup,
+		SRLGs:              l.SRLGs,
 	}
 
 	for _, sid := range l.Srv6EndXSIDs {

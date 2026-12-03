@@ -16,7 +16,6 @@ import (
 
 // fullTEDNodeViewFixture exercises the rendering branches in ted_text.go.
 func fullTEDNodeViewFixture() tedNodeView {
-	sidIdx := uint32(7)
 	ifaceID := uint32(5)
 
 	return tedNodeView{
@@ -26,7 +25,7 @@ func fullTEDNodeViewFixture() tedNodeView {
 		Srgb:       srgbView{Begin: 16000, End: 23999},
 		Prefixes: []tedPrefixView{
 			{Prefix: "10.0.0.1/32"},
-			{Prefix: "10.0.0.2/32", SidIndex: &sidIdx},
+			{Prefix: "10.0.0.2/32", SIDs: []tedPrefixSIDView{{Algorithm: 0, Index: 7}}},
 		},
 		Links: []tedLinkView{
 			{
@@ -60,6 +59,9 @@ func fullTEDNodeViewFixture() tedNodeView {
 				SidStructure:     &table.SIDStructure{LocalBlock: 41, LocalNode: 42, LocalFunc: 43, LocalArg: 44},
 				MultiTopoIDs:     []uint32{2, 3},
 			},
+		},
+		FlexAlgoDefs: []tedFlexAlgoDefView{
+			{Algorithm: 128, MetricType: 0, CalcType: 0, Priority: 100},
 		},
 	}
 }

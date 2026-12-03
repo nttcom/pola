@@ -46,6 +46,56 @@ func TestWriteSRPolicyText_PropagatesWriteErrors(t *testing.T) {
 	}
 }
 
+func TestWriteSRPolicyItemText_FlexAlgo(t *testing.T) {
+	t.Parallel()
+
+	var buf strings.Builder
+
+	ew := &errWriter{w: &buf}
+
+	policy := table.SRPolicy{
+		Name: "policy1",
+		CandidatePath: table.CandidatePath{
+			Dynamic: &table.DynamicPath{
+				Metric: table.UnspecifiedMetric,
+				Plane:  table.Plane{Family: table.AFIPv4, DataPlane: table.DPSRMPLS, Algorithm: 128},
+			},
+		},
+	}
+
+	writeSRPolicyItemText(ew, policy)
+	require.NoError(t, ew.err)
+
+	out := buf.String()
+	require.Contains(t, out, "Algorithm: 128")
+	require.NotContains(t, out, "Metric:", "Flex-Algo must not display a metric")
+}
+
+func TestWriteSRPolicyItemText_AlgorithmSPFShowsMetricAndAlgorithm(t *testing.T) {
+	t.Parallel()
+
+	var buf strings.Builder
+
+	ew := &errWriter{w: &buf}
+
+	policy := table.SRPolicy{
+		Name: "policy1",
+		CandidatePath: table.CandidatePath{
+			Dynamic: &table.DynamicPath{
+				Metric: table.IGPMetric,
+				Plane:  table.Plane{Family: table.AFIPv4, DataPlane: table.DPSRMPLS},
+			},
+		},
+	}
+
+	writeSRPolicyItemText(ew, policy)
+	require.NoError(t, ew.err)
+
+	out := buf.String()
+	require.Contains(t, out, "Metric: igp")
+	require.Contains(t, out, "Algorithm: 0")
+}
+
 func TestWriteSRPolicySession_EmptyPolicies_PropagatesWriteError(t *testing.T) {
 	t.Parallel()
 

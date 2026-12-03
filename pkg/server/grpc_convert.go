@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
+	"slices"
 	"time"
 
 	pb "github.com/nttcom/pola/api/pola/v1"
@@ -313,6 +314,7 @@ func toPBCandidatePath(cp table.CandidatePath) *pb.CandidatePath {
 			DataPlane:      toPBDataPlane(cp.Dynamic.Plane.DataPlane),
 			UnderlayFamily: toPBAddressFamily(cp.Dynamic.Plane.Family),
 			Waypoints:      waypointsToPB(cp.Dynamic.Waypoints),
+			Algorithm:      uint32(cp.Dynamic.Plane.Algorithm),
 		}}
 	case cp.Explicit != nil:
 		pbCP.Path = &pb.CandidatePath_Explicit{Explicit: &pb.ExplicitPath{
@@ -416,6 +418,8 @@ func toPBMetricType(metricType table.MetricType) pb.MetricType {
 		return pb.MetricType_METRIC_TYPE_DELAY
 	case table.HopcountMetric:
 		return pb.MetricType_METRIC_TYPE_HOPCOUNT
+	case table.MinDelayMetric:
+		return pb.MetricType_METRIC_TYPE_MIN_DELAY
 	default:
 		return pb.MetricType_METRIC_TYPE_UNSPECIFIED
 	}
@@ -496,16 +500,64 @@ func convertLsNode(lsNode *table.LsNode, lg *logger.Logger) *pb.LsNode {
 	}
 
 	return &pb.LsNode{
-		Asn:        lsNode.ASN,
-		RouterId:   lsNode.RouterID,
-		IsisAreaId: lsNode.IsisAreaID,
-		Hostname:   lsNode.Hostname,
-		SrgbBegin:  lsNode.SrgbBegin,
-		SrgbEnd:    lsNode.SrgbEnd,
-		Links:      convertLsLinks(lsNode.Links, lg),
-		Prefixes:   convertLsPrefixes(lsNode.Prefixes),
-		Srv6Sids:   convertLsSrv6SIDs(lsNode.SRv6SIDs),
+		Asn:          lsNode.ASN,
+		RouterId:     lsNode.RouterID,
+		IsisAreaId:   lsNode.IsisAreaID,
+		Hostname:     lsNode.Hostname,
+		SrgbBegin:    lsNode.SrgbBegin,
+		SrgbEnd:      lsNode.SrgbEnd,
+		Links:        convertLsLinks(lsNode.Links, lg),
+		Prefixes:     convertLsPrefixes(lsNode.Prefixes),
+		Srv6Sids:     convertLsSrv6SIDs(lsNode.SRv6SIDs),
+		SrAlgorithms: convertSRAlgorithms(lsNode.SRAlgorithms),
+		FlexAlgoDefs: convertFlexAlgoDefs(lsNode.FlexAlgoDefs),
 	}
+}
+
+func convertSRAlgorithms(algos []table.Algorithm) []uint32 {
+	if algos == nil {
+		return nil
+	}
+
+	result := make([]uint32, 0, len(algos))
+	for _, a := range algos {
+		result = append(result, uint32(a))
+	}
+
+	return result
+}
+
+// convertFlexAlgoDefs sorts by algorithm for deterministic output.
+func convertFlexAlgoDefs(defs map[table.Algorithm]*table.FlexAlgoDefinition) []*pb.LsFlexAlgoDef {
+	if len(defs) == 0 {
+		return nil
+	}
+
+	algos := make([]table.Algorithm, 0, len(defs))
+	for a := range defs {
+		algos = append(algos, a)
+	}
+
+	slices.Sort(algos)
+
+	result := make([]*pb.LsFlexAlgoDef, 0, len(algos))
+	for _, a := range algos {
+		d := defs[a]
+		result = append(result, &pb.LsFlexAlgoDef{
+			Algorithm:          uint32(d.Algorithm),
+			MetricType:         uint32(d.MetricType),
+			MetricTypeKnown:    d.MetricTypeKnown,
+			CalcType:           uint32(d.CalcType),
+			Priority:           uint32(d.Priority),
+			ExcludeAnyAffinity: d.ExcludeAny,
+			IncludeAnyAffinity: d.IncludeAny,
+			IncludeAllAffinity: d.IncludeAll,
+			DefinitionFlags:    d.Flags,
+			ExcludeSrlg:        d.ExcludeSRLG,
+		})
+	}
+
+	return result
 }
 
 func convertLsLinks(links []*table.LsLink, lg *logger.Logger) []*pb.LsLink {
@@ -528,9 +580,12 @@ func convertLsLinks(links []*table.LsLink, lg *logger.Logger) []*pb.LsLink {
 
 func buildLsLink(link *table.LsLink) *pb.LsLink {
 	pbLink := &pb.LsLink{
-		Local:   buildLsLinkEndpoint(link.Local),
-		Remote:  buildLsLinkEndpoint(link.Remote),
-		Metrics: convertMetrics(link.Metrics),
+		Local:              buildLsLinkEndpoint(link.Local),
+		Remote:             buildLsLinkEndpoint(link.Remote),
+		Metrics:            convertMetrics(link.Metrics),
+		AdminGroup:         link.AdminGroup,
+		ExtendedAdminGroup: link.ExtendedAdminGroup,
+		Srlgs:              link.SRLGs,
 	}
 
 	for _, adjSID := range link.AdjSids {
@@ -597,9 +652,13 @@ func convertLsPrefixes(prefixes []*table.LsPrefix) []*pb.LsPrefix {
 	for _, p := range prefixes {
 		if p != nil {
 			pbPrefix := &pb.LsPrefix{Prefix: p.Prefix.String()}
-			// Preserve Prefix-SID presence, including index 0.
-			if p.HasPrefixSID() {
-				pbPrefix.SidIndex = new(p.SidIndex)
+
+			for _, s := range p.SIDs {
+				pbPrefix.Sids = append(pbPrefix.Sids, &pb.LsPrefixSID{
+					Algorithm: uint32(s.Algorithm),
+					Index:     s.Index,
+					Flags:     s.Flags,
+				})
 			}
 
 			result = append(result, pbPrefix)

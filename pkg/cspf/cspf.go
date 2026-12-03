@@ -41,17 +41,152 @@ func topologyLimitationf(reason, format string, a ...any) error {
 }
 
 const (
-	reasonTEDDataIncomplete      = "TED_DATA_INCOMPLETE"
-	reasonMetricNotCarried       = "METRIC_NOT_CARRIED"
-	reasonDestinationUnreachable = "DESTINATION_UNREACHABLE"
+	reasonTEDDataIncomplete          = "TED_DATA_INCOMPLETE"
+	reasonMetricNotCarried           = "METRIC_NOT_CARRIED"
+	reasonDestinationUnreachable     = "DESTINATION_UNREACHABLE"
+	reasonFlexAlgoDefinitionNotFound = "FLEX_ALGO_DEFINITION_NOT_FOUND"
+	reasonFlexAlgoUnsupported        = "FLEX_ALGO_UNSUPPORTED"
+	reasonFlexAlgoNotParticipating   = "FLEX_ALGO_NOT_PARTICIPATING"
 )
 
 const errNextNodeNotFound = "next node not found"
 
-// PathScope constrains path computation to a single underlay plane.
-// The plane must be fully specified; no implicit default is used.
-type PathScope struct {
+// Request describes one constrained path computation.
+type Request struct {
+	Src, Dst string
+	// Waypoints are loose hops traversed in order; may be empty.
+	Waypoints []table.Waypoint
+	// Plane specifies the underlay address family, data plane, and IGP algorithm.
 	Plane table.Plane
+	// Metric is required for default SPF and must be unset for Flexible
+	// Algorithms, which use the FAD metric (RFC 9350 §5.1).
+	Metric table.MetricType
+}
+
+// Compute returns the segment list for req.
+func Compute(ted *table.LsTED, req Request) ([]table.Segment, error) {
+	if ted == nil {
+		return nil, errors.New("ted is nil")
+	}
+
+	profile, err := newProfile(ted, req)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, wp := range req.Waypoints {
+		if _, ok := nodeInTED(ted.Nodes, wp.RouterID); !ok {
+			return nil, invalidInputf("waypoint router %s not found in TED", wp.RouterID)
+		}
+	}
+
+	fullList := []table.Segment{}
+	prev := req.Src
+
+	for _, wp := range req.Waypoints {
+		sectionSegs, seg, err := buildSectionSegments(prev, wp, profile, ted, fullList)
+		if err != nil {
+			return nil, err
+		}
+
+		fullList = append(fullList, sectionSegs...)
+		fullList = appendIfNotDuplicate(fullList, seg)
+		prev = wp.RouterID
+	}
+
+	// The final leg has no explicit SID override, so spf already includes the
+	// destination node segment when one exists. Do not append another segment:
+	// buildWaypointSegment would produce one even for a zero-hop src==dst path.
+	finalSegs, err := spf(prev, req.Dst, profile, ted.Nodes)
+	if err != nil {
+		return nil, fmt.Errorf("CSPF failed between %s and %s: %w", prev, req.Dst, err)
+	}
+
+	fullList = append(fullList, removeDuplicateFirst(fullList, finalSegs)...)
+
+	return fullList, nil
+}
+
+// profile holds the effective metric and eligibility rules for a computation.
+type profile struct {
+	plane  table.Plane
+	metric table.MetricType
+	// fad is nil unless the plane uses a Flexible Algorithm.
+	fad *table.FlexAlgoDefinition
+}
+
+func newProfile(ted *table.LsTED, req Request) (profile, error) {
+	if err := req.Plane.Validate(); err != nil {
+		return profile{}, invalidInputf("invalid plane: %w", err)
+	}
+
+	if !req.Plane.Algorithm.IsFlexAlgo() {
+		if err := validateMetricType(req.Metric); err != nil {
+			return profile{}, err
+		}
+
+		return profile{plane: req.Plane, metric: req.Metric}, nil
+	}
+
+	if req.Metric != table.UnspecifiedMetric {
+		return profile{}, invalidInputf(
+			"metric must not be set for Flex-Algo %s; the metric comes from the Flex-Algo definition",
+			req.Plane.Algorithm)
+	}
+
+	fad, ok := ted.FlexAlgoDefinition(req.Plane.Algorithm)
+	if !ok {
+		return profile{}, topologyLimitationf(reasonFlexAlgoDefinitionNotFound,
+			"no Flex-Algo definition for algorithm %s in the TED", req.Plane.Algorithm)
+	}
+
+	metric, err := fad.ResolveMetricType()
+	if err != nil {
+		return profile{}, topologyLimitationf(reasonFlexAlgoUnsupported, "%w", err)
+	}
+
+	return profile{plane: req.Plane, metric: metric, fad: fad}, nil
+}
+
+// nodeEligible reports whether a node participates in the Flex-Algo and
+// has a valid node segment. Non-participating nodes are pruned, not treated
+// as TED errors (RFC 9350 §5).
+func (p profile) nodeEligible(n *table.LsNode) bool {
+	if p.fad == nil {
+		return true
+	}
+
+	if !n.ParticipatesIn(p.plane) {
+		return false
+	}
+
+	_, err := n.NodeSegment(p.plane)
+
+	return err == nil
+}
+
+func (p profile) linkEligible(local *table.LsNode, l *table.LsLink) bool {
+	if !linkUsable(local, l, p.plane) {
+		return false
+	}
+
+	if p.fad == nil {
+		return true
+	}
+
+	return p.fad.PermitsLink(l)
+}
+
+func validateMetricType(metric table.MetricType) error {
+	if !metric.IsValid() {
+		return invalidInputf("unsupported metric type %d", int(metric))
+	}
+
+	if metric == table.UnspecifiedMetric {
+		return invalidInputf("metric type must be specified for path computation")
+	}
+
+	return nil
 }
 
 type node struct {
@@ -70,106 +205,24 @@ func newNode(id string, cost uint32, nodeSeg table.Segment) *node {
 	}
 }
 
-func validateMetricType(metric table.MetricType) error {
-	if !metric.IsValid() {
-		return invalidInputf("unsupported metric type %d", int(metric))
-	}
-
-	if metric == table.UnspecifiedMetric {
-		return invalidInputf("metric type must be specified for path computation")
-	}
-
-	return nil
-}
-
-// CSPF computes the shortest path from srcRouterID to dstRouterID using the given metric and scope.
-func CSPF(srcRouterID, dstRouterID string, metric table.MetricType, scope PathScope, ted *table.LsTED) ([]table.Segment, error) {
-	if ted == nil {
-		return nil, errors.New("ted is nil")
-	}
-
-	if err := validateMetricType(metric); err != nil {
-		return nil, err
-	}
-
-	if err := scope.Plane.Validate(); err != nil {
-		return nil, invalidInputf("invalid scope: %w", err)
-	}
-
-	segmentList, err := spf(srcRouterID, dstRouterID, metric, scope, ted.Nodes)
-	if err != nil {
-		return nil, err
-	}
-
-	return segmentList, nil
-}
-
-// WithLooseSourceRouting computes a path with optional waypoints using loose source routing.
-func WithLooseSourceRouting(
-	src, dst string,
-	waypoints []table.Waypoint,
-	metric table.MetricType,
-	scope PathScope,
-	ted *table.LsTED,
-) ([]table.Segment, error) {
-	if ted == nil {
-		return nil, errors.New("ted is nil")
-	}
-
-	if err := validateMetricType(metric); err != nil {
-		return nil, err
-	}
-
-	if err := scope.Plane.Validate(); err != nil {
-		return nil, invalidInputf("invalid scope: %w", err)
-	}
-
-	// Validate waypoints before computing any section.
-	for _, wp := range waypoints {
-		if _, ok := nodeInTED(ted.Nodes, wp.RouterID); !ok {
-			return nil, invalidInputf("waypoint router %s not found in TED", wp.RouterID)
-		}
-	}
-
-	fullList := []table.Segment{}
-	prev := src
-
-	// Append the destination without modifying the input slice.
-	allWaypoints := append(append([]table.Waypoint{}, waypoints...), table.Waypoint{RouterID: dst})
-
-	for _, wp := range allWaypoints {
-		sectionSegs, seg, err := buildSectionSegments(prev, wp, metric, scope, ted, fullList)
-		if err != nil {
-			return nil, err
-		}
-
-		fullList = append(fullList, sectionSegs...)
-		fullList = appendIfNotDuplicate(fullList, seg)
-		prev = wp.RouterID
-	}
-
-	return fullList, nil
-}
-
 func buildSectionSegments(
 	prev string,
 	wp table.Waypoint,
-	metric table.MetricType,
-	scope PathScope,
+	p profile,
 	ted *table.LsTED,
 	fullList []table.Segment,
 ) (sectionSegs []table.Segment, waypointSeg table.Segment, err error) {
-	sectionSegs, err = CSPF(prev, wp.RouterID, metric, scope, ted)
+	sectionSegs, err = spf(prev, wp.RouterID, p, ted.Nodes)
 	if err != nil {
 		return nil, nil, fmt.Errorf("CSPF failed between %s and %s: %w", prev, wp.RouterID, err)
 	}
 
 	sectionSegs = removeDuplicateFirst(fullList, sectionSegs)
 
-	// Existence is guaranteed by the CSPF call above.
+	// The spf call above guarantees the node exists in the TED.
 	node, _ := nodeInTED(ted.Nodes, wp.RouterID)
 
-	waypointSeg, err = buildWaypointSegment(node, wp.SID, scope)
+	waypointSeg, err = buildWaypointSegment(node, wp.SID, p.plane)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to build segment for waypoint %s: %w", wp.RouterID, err)
 	}
@@ -177,12 +230,16 @@ func buildSectionSegments(
 	return sectionSegs, waypointSeg, nil
 }
 
-func buildWaypointSegment(node *table.LsNode, explicitSID string, scope PathScope) (table.Segment, error) {
+func buildWaypointSegment(node *table.LsNode, explicitSID string, plane table.Plane) (table.Segment, error) {
 	if explicitSID != "" {
-		return buildExplicitWaypointSegment(node, explicitSID, scope)
+		return buildExplicitWaypointSegment(node, explicitSID, plane)
 	}
 
-	seg, err := node.NodeSegment(scope.Plane)
+	if plane.Algorithm.IsFlexAlgo() && !node.ParticipatesIn(plane) {
+		return nil, invalidInputf("waypoint router %s does not participate in algorithm %s", node.RouterID, plane.Algorithm)
+	}
+
+	seg, err := node.NodeSegment(plane)
 	if err != nil {
 		return nil, topologyLimitationf(reasonTEDDataIncomplete, "%w", err)
 	}
@@ -190,10 +247,9 @@ func buildWaypointSegment(node *table.LsNode, explicitSID string, scope PathScop
 	return seg, nil
 }
 
-// buildExplicitWaypointSegment parses and validates an explicit waypoint SID
-// according to the scope's data plane.
-func buildExplicitWaypointSegment(node *table.LsNode, explicitSID string, scope PathScope) (table.Segment, error) {
-	switch scope.Plane.DataPlane {
+// buildExplicitWaypointSegment parses and validates a waypoint SID.
+func buildExplicitWaypointSegment(node *table.LsNode, explicitSID string, plane table.Plane) (table.Segment, error) {
+	switch plane.DataPlane {
 	case table.DPSRv6:
 		addr, err := netip.ParseAddr(explicitSID)
 		if err != nil {
@@ -205,7 +261,7 @@ func buildExplicitWaypointSegment(node *table.LsNode, explicitSID string, scope 
 			return nil, invalidInputf("explicit SID %q must be an IPv6 SRv6 SID: %w", explicitSID, err)
 		}
 
-		seg, err := table.NewSegmentSRv6WithNodeInfo(sid, node)
+		seg, err := table.NewSegmentSRv6WithNodeInfo(sid, node, plane.Algorithm)
 		if err != nil {
 			return nil, topologyLimitationf(reasonTEDDataIncomplete, "%w", err)
 		}
@@ -243,14 +299,26 @@ func appendIfNotDuplicate(list []table.Segment, seg table.Segment) []table.Segme
 	return list
 }
 
-func spf(srcRouterID, dstRouterID string, metricType table.MetricType, scope PathScope, network map[string]*table.LsNode) ([]table.Segment, error) {
-	calculatingNodes, err := initNodeMap(srcRouterID, scope, network)
+func spf(srcRouterID, dstRouterID string, p profile, network map[string]*table.LsNode) ([]table.Segment, error) {
+	calculatingNodes, err := initNodeMap(srcRouterID, p, network)
 	if err != nil {
 		return nil, err
 	}
 
-	if _, ok := nodeInTED(network, dstRouterID); !ok {
+	dstNode, ok := nodeInTED(network, dstRouterID)
+	if !ok {
 		return nil, invalidInputf("destination router %s not found in TED", dstRouterID)
+	}
+
+	if p.plane.Algorithm.IsFlexAlgo() {
+		if !dstNode.ParticipatesIn(p.plane) {
+			return nil, topologyLimitationf(reasonFlexAlgoNotParticipating,
+				"destination router %s does not participate in algorithm %s", dstRouterID, p.plane.Algorithm)
+		}
+
+		if _, err := dstNode.NodeSegment(p.plane); err != nil {
+			return nil, topologyLimitationf(reasonTEDDataIncomplete, "%w", err)
+		}
 	}
 
 	for {
@@ -263,7 +331,7 @@ func spf(srcRouterID, dstRouterID string, metricType table.MetricType, scope Pat
 			break
 		}
 
-		if err := updateNeighborCosts(calcNodeID, calculatingNodes, network, metricType, scope); err != nil {
+		if err := updateNeighborCosts(calcNodeID, calculatingNodes, network, p); err != nil {
 			return nil, err
 		}
 
@@ -282,13 +350,18 @@ func nodeInTED(network map[string]*table.LsNode, routerID string) (*table.LsNode
 	return node, true
 }
 
-func initNodeMap(srcRouterID string, scope PathScope, network map[string]*table.LsNode) (map[string]*node, error) {
+func initNodeMap(srcRouterID string, p profile, network map[string]*table.LsNode) (map[string]*node, error) {
 	srcNode, ok := nodeInTED(network, srcRouterID)
 	if !ok {
 		return nil, invalidInputf("source router %s not found in TED", srcRouterID)
 	}
 
-	startNodeSeg, err := srcNode.NodeSegment(scope.Plane)
+	if p.plane.Algorithm.IsFlexAlgo() && !srcNode.ParticipatesIn(p.plane) {
+		return nil, topologyLimitationf(reasonFlexAlgoNotParticipating,
+			"source router %s does not participate in algorithm %s", srcRouterID, p.plane.Algorithm)
+	}
+
+	startNodeSeg, err := srcNode.NodeSegment(p.plane)
 	if err != nil {
 		return nil, topologyLimitationf(reasonTEDDataIncomplete, "%w", err)
 	}
@@ -301,8 +374,8 @@ func initNodeMap(srcRouterID string, scope PathScope, network map[string]*table.
 
 // linkUsable is the sole edge filter for path computation.
 // Unnumbered links without topology metadata are considered usable.
-func linkUsable(node *table.LsNode, link *table.LsLink, scope PathScope) bool {
-	if node.LinkUsableForFamily(link, scope.Plane.Family) {
+func linkUsable(node *table.LsNode, link *table.LsLink, plane table.Plane) bool {
+	if node.LinkUsableForFamily(link, plane.Family) {
 		return true
 	}
 
@@ -314,48 +387,58 @@ func linkUnnumbered(link *table.LsLink) bool {
 		!link.Remote.IPv4.IsValid() && !link.Remote.IPv6.IsValid()
 }
 
-func updateNeighborCosts(calcNodeID string, calculatingNodes map[string]*node, network map[string]*table.LsNode, metricType table.MetricType, scope PathScope) error {
+func updateNeighborCosts(calcNodeID string, calculatingNodes map[string]*node, network map[string]*table.LsNode, p profile) error {
 	calcNode, ok := nodeInTED(network, calcNodeID)
 	if !ok {
 		return topologyLimitationf(reasonTEDDataIncomplete, "router %s not found in TED", calcNodeID)
 	}
 
 	for _, link := range calcNode.Links {
-		if link == nil || link.Remote.Node == nil {
+		if link == nil || link.Remote.Node == nil || !p.linkEligible(calcNode, link) {
 			continue
 		}
 
-		if !linkUsable(calcNode, link, scope) {
+		remoteNode, ok := nodeInTED(network, link.Remote.Node.RouterID)
+		if !ok || !p.nodeEligible(remoteNode) {
 			continue
 		}
 
-		remoteRouterID := link.Remote.Node.RouterID
-
-		if _, ok := nodeInTED(network, remoteRouterID); !ok {
-			continue
-		}
-
-		metric, err := link.Metric(metricType)
-		if err != nil {
-			return topologyLimitationf(reasonMetricNotCarried, "%w", err)
-		}
-
-		if remoteNode, exists := calculatingNodes[remoteRouterID]; exists {
-			if calculatingNodes[calcNodeID].cost+metric < remoteNode.cost {
-				remoteNode.cost = calculatingNodes[calcNodeID].cost + metric
-				remoteNode.prevNode = calcNodeID
-			}
-		} else {
-			remoteNodeSeg, err := link.Remote.Node.NodeSegment(scope.Plane)
-			if err != nil {
-				return topologyLimitationf(reasonTEDDataIncomplete, "%w", err)
-			}
-
-			remoteNode := newNode(remoteRouterID, calculatingNodes[calcNodeID].cost+metric, remoteNodeSeg)
-			remoteNode.prevNode = calcNodeID
-			calculatingNodes[remoteRouterID] = remoteNode
+		if err := relaxNeighborCost(calcNodeID, remoteNode, link, calculatingNodes, p); err != nil {
+			return err
 		}
 	}
+
+	return nil
+}
+
+// relaxNeighborCost updates remoteNode's path if the path through calcNodeID
+// has a lower cost, or creates a new entry if none exists.
+func relaxNeighborCost(calcNodeID string, remoteNode *table.LsNode, link *table.LsLink, calculatingNodes map[string]*node, p profile) error {
+	metric, err := link.Metric(p.metric)
+	if err != nil {
+		return topologyLimitationf(reasonMetricNotCarried, "%w", err)
+	}
+
+	remoteRouterID := remoteNode.RouterID
+	newCost := calculatingNodes[calcNodeID].cost + metric
+
+	if existing, exists := calculatingNodes[remoteRouterID]; exists {
+		if newCost < existing.cost {
+			existing.cost = newCost
+			existing.prevNode = calcNodeID
+		}
+
+		return nil
+	}
+
+	remoteNodeSeg, err := remoteNode.NodeSegment(p.plane)
+	if err != nil {
+		return topologyLimitationf(reasonTEDDataIncomplete, "%w", err)
+	}
+
+	newRemoteNode := newNode(remoteRouterID, newCost, remoteNodeSeg)
+	newRemoteNode.prevNode = calcNodeID
+	calculatingNodes[remoteRouterID] = newRemoteNode
 
 	return nil
 }

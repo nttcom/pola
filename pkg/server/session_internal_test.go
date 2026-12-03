@@ -4583,16 +4583,14 @@ func newLinkedSRMPLSNodes(srcAddr, dstAddr netip.Addr, metric uint32) (src, dst 
 	src = table.NewLsNode(65000, "PE1")
 	srcPrefix := table.NewLsPrefix(src)
 	srcPrefix.Prefix = netip.PrefixFrom(srcAddr, srcAddr.BitLen())
-	srcPrefix.HasSidIndex = true
-	srcPrefix.SidIndex = 1
+	srcPrefix.SIDs = []table.PrefixSID{{Index: 1}}
 	src.Prefixes = append(src.Prefixes, srcPrefix)
 	src.SrgbBegin, src.SrgbEnd = 16000, 23999
 
 	dst = table.NewLsNode(65000, "PE2")
 	dstPrefix := table.NewLsPrefix(dst)
 	dstPrefix.Prefix = netip.PrefixFrom(dstAddr, dstAddr.BitLen())
-	dstPrefix.HasSidIndex = true
-	dstPrefix.SidIndex = 2
+	dstPrefix.SIDs = []table.PrefixSID{{Index: 2}}
 	dst.Prefixes = append(dst.Prefixes, dstPrefix)
 	dst.SrgbBegin, dst.SrgbEnd = 16000, 23999
 
@@ -4695,8 +4693,7 @@ func TestHandleSRPolicyWithPLSPID_EmptyComputedPathIsRejected(t *testing.T) {
 	node := table.NewLsNode(65000, "PE-self")
 	prefix := table.NewLsPrefix(node)
 	prefix.Prefix = netip.PrefixFrom(selfAddr, selfAddr.BitLen())
-	prefix.HasSidIndex = true
-	prefix.SidIndex = 1
+	prefix.SIDs = []table.PrefixSID{{Index: 1}}
 	node.Prefixes = append(node.Prefixes, prefix)
 	node.SrgbBegin, node.SrgbEnd = 16000, 23999
 	ted := &table.LsTED{Nodes: map[string]*table.LsNode{node.RouterID: node}}
@@ -4865,6 +4862,43 @@ func TestComputePathFromTED_StoredMetricOverridesReport(t *testing.T) {
 	ss, sr = newStoredDynamicSession(t, &table.DynamicPath{Plane: plane, Metric: table.UnspecifiedMetric})
 	_, err = ss.computePathFromTED(sr, ss.ted)
 	require.NoError(t, err)
+}
+
+func TestComputePathFromTED_FlexAlgoIgnoresSelectMetricType(t *testing.T) {
+	t.Parallel()
+
+	srcAddr := netip.MustParseAddr("10.0.0.1")
+	dstAddr := netip.MustParseAddr("10.0.0.2")
+	srcNode, dstNode := newLinkedSRMPLSNodes(srcAddr, dstAddr, 10)
+
+	fad := &table.FlexAlgoDefinition{Algorithm: 128, MetricType: 2, MetricTypeKnown: true, Priority: 100}
+
+	for _, n := range []*table.LsNode{srcNode, dstNode} {
+		n.SRAlgorithms = []table.Algorithm{0, 128}
+		n.FlexAlgoDefs = map[table.Algorithm]*table.FlexAlgoDefinition{128: fad}
+		n.Prefixes[0].SIDs = append(n.Prefixes[0].SIDs, table.PrefixSID{Algorithm: 128, Index: n.Prefixes[0].SIDs[0].Index + 100})
+	}
+
+	ted := &table.LsTED{Nodes: map[string]*table.LsNode{srcNode.RouterID: srcNode, dstNode.RouterID: dstNode}}
+	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), ted, 0)
+
+	policy := table.NewSRPolicy(1, "pe01-policy1", nil, srcAddr, dstAddr, new(uint32(0)), nil, 0, table.PolicyUp)
+	policy.CandidatePath = table.CandidatePath{Dynamic: &table.DynamicPath{
+		Plane: table.Plane{Family: table.AFIPv4, DataPlane: table.DPSRMPLS, Algorithm: 128},
+	}}
+	ss.srPolicies = append(ss.srPolicies, policy)
+
+	sr := newTestStateReport(t, 1, 0)
+	sr.LSPObject.SrcAddr = srcAddr
+	matchAssociationSourceToSender(sr)
+	sr.LSPObject.DstAddr = dstAddr
+	// A PCC-reported METRIC object must not override the Flex-Algo metric.
+	sr.MetricObjects = []*pcep.MetricObject{{MetricType: 1}}
+
+	segs, err := ss.computePathFromTED(sr, ss.ted)
+	require.NoError(t, err)
+	require.Len(t, segs, 1)
+	assert.Equal(t, table.NewSegmentSRMPLS(16102), segs[0], "must resolve the algorithm-128 Prefix-SID, not the algorithm-0 one")
 }
 
 func TestSelectMetricType(t *testing.T) {

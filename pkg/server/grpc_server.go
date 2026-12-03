@@ -93,7 +93,7 @@ type APIServer struct {
 	pb.UnimplementedPCEServiceServer
 }
 
-// NewAPIServer creates and registers a new gRPC API server for PCE operations.
+// NewAPIServer creates and registers a gRPC API server.
 func NewAPIServer(pce *Server, grpcServer *grpc.Server, usidMode bool, lg *logger.Logger) *APIServer {
 	s := &APIServer{
 		pce:        pce,
@@ -106,7 +106,7 @@ func NewAPIServer(pce *Server, grpcServer *grpc.Server, usidMode bool, lg *logge
 	return s
 }
 
-// Serve starts the gRPC server and stops listening if ctx is canceled.
+// Serve starts the gRPC server on the specified address and port.
 func (s *APIServer) Serve(ctx context.Context, address, port string) error {
 	a, err := netip.ParseAddr(address)
 	if err != nil {
@@ -287,7 +287,6 @@ func newSegmentFromPB(segment *pb.Segment) (table.Segment, error) {
 	return seg, nil
 }
 
-// dataPlaneToPB returns the data plane a segment belongs to.
 func dataPlaneToPB(seg table.Segment) pb.DataPlane {
 	switch seg.(type) {
 	case table.SegmentSRv6:
@@ -392,8 +391,8 @@ func endpointSpecFromPB(policy *pb.SRPolicy) (table.EndpointSpec, error) {
 	}, nil
 }
 
-// addrFromOptionalSlice parses an optional IPv4 or IPv6 address.
-// An empty slice returns the zero address; an invalid non-empty slice returns an error.
+// addrFromOptionalSlice parses an optional IP address.
+// An empty slice returns the zero address.
 func addrFromOptionalSlice(b []byte) (netip.Addr, error) {
 	if len(b) == 0 {
 		return netip.Addr{}, nil
@@ -416,7 +415,6 @@ func resolvePreference(cp *pb.CandidatePath) uint32 {
 	return cp.GetPreference()
 }
 
-// resolvePolicy resolves a CreateSRPolicyRequest into a resolvedPath.
 func resolvePolicy(s *APIServer, req *pb.CreateSRPolicyRequest) (resolvedPath, error) {
 	policy := req.GetSrPolicy()
 
@@ -437,8 +435,8 @@ func resolvePolicy(s *APIServer, req *pb.CreateSRPolicyRequest) (resolvedPath, e
 	}
 }
 
-// routerIDsForCSPF returns the router IDs CSPF needs.
-// Address-form endpoints are resolved via the TED and can still use dynamic paths (§3.6).
+// routerIDsForCSPF resolves endpoint addresses to router IDs for CSPF.
+// Address-form endpoints can also use dynamic paths (RFC 9256 §3.6).
 func routerIDsForCSPF(ted *table.LsTED, spec table.EndpointSpec) (headendRouterID, endpointRouterID string, err error) {
 	if spec.UsesRouterID() {
 		return spec.HeadendRouterID, spec.EndpointRouterID, nil
@@ -489,22 +487,26 @@ func resolveDynamicPolicy(s *APIServer, req *pb.CreateSRPolicyRequest, spec tabl
 		return resolvedPath{}, err
 	}
 
-	metricType, err := getMetricType(dyn.GetMetric())
+	algo, metricType, err := algorithmAndMetricFromPB(dyn)
 	if err != nil {
 		return resolvedPath{}, err
 	}
 
-	scope, err := resolvePathScope(ted, headendRouterID, dyn.GetUnderlayFamily(), dyn.GetDataPlane())
+	plane, err := resolvePlaneForRequest(ted, headendRouterID, dyn.GetUnderlayFamily(), dyn.GetDataPlane(), algo)
 	if err != nil {
 		return resolvedPath{}, err
 	}
 
-	segmentList, err := computeDynamicSegmentList(headendRouterID, endpointRouterID, dyn.GetWaypoints(), metricType, scope, ted)
+	segmentList, err := computeDynamicSegmentList(ted, cspf.Request{
+		Src: headendRouterID, Dst: endpointRouterID,
+		Waypoints: waypointsFromPB(dyn.GetWaypoints()),
+		Plane:     plane, Metric: metricType,
+	})
 	if err != nil {
 		return resolvedPath{}, err
 	}
 
-	spec.UnderlayFamily = scope.Plane.Family
+	spec.UnderlayFamily = plane.Family
 
 	headend, endpoint, err := spec.Resolve(ted)
 	if err != nil {
@@ -512,10 +514,10 @@ func resolveDynamicPolicy(s *APIServer, req *pb.CreateSRPolicyRequest, spec tabl
 	}
 
 	// Endpoint and underlay address families are independent; cross-AF policies are supported (§1.3).
-	if endpointFamily := table.FamilyOfAddr(endpoint); scope.Plane.Family.IsValid() && endpointFamily != scope.Plane.Family {
+	if endpointFamily := table.FamilyOfAddr(endpoint); plane.Family.IsValid() && endpointFamily != plane.Family {
 		s.logger.Warn("cross address-family SR Policy",
 			logger.String("endpointFamily", endpointFamily.String()),
-			logger.String("underlayFamily", scope.Plane.Family.String()),
+			logger.String("underlayFamily", plane.Family.String()),
 			logger.String("policyName", req.GetSrPolicy().GetPolicyName()))
 	}
 
@@ -525,9 +527,46 @@ func resolveDynamicPolicy(s *APIServer, req *pb.CreateSRPolicyRequest, spec tabl
 		SegmentList: segmentList,
 		CandidatePath: table.CandidatePath{
 			Preference: new(preference),
-			Dynamic:    &table.DynamicPath{Metric: metricType, Plane: scope.Plane, Waypoints: waypointsFromPB(dyn.GetWaypoints())},
+			// Flex-Algo's effective metric comes from the FAD, so it must be
+			// resolved again on recomputation to reflect FAD changes.
+			Dynamic: &table.DynamicPath{Metric: metricType, Plane: plane, Waypoints: waypointsFromPB(dyn.GetWaypoints())},
 		},
 	}, nil
+}
+
+func algorithmFromPB(v uint32) (table.Algorithm, error) {
+	if v > math.MaxUint8 {
+		return 0, newStatus(codes.InvalidArgument, ReasonInvalidRequest, "algorithm %d exceeds 255", v)
+	}
+
+	a := table.Algorithm(v)
+	if err := a.Validate(); err != nil {
+		return 0, newStatus(codes.InvalidArgument, ReasonInvalidRequest, "%s", err.Error())
+	}
+
+	return a, nil
+}
+
+// algorithmAndMetricFromPB parses the algorithm and metric. The metric is
+// required for default SPF and must be unset for Flex-Algo, which derives
+// it from the FAD.
+func algorithmAndMetricFromPB(dyn *pb.DynamicPath) (table.Algorithm, table.MetricType, error) {
+	algo, err := algorithmFromPB(dyn.GetAlgorithm())
+	if err != nil {
+		return 0, table.UnspecifiedMetric, err
+	}
+
+	if !algo.IsFlexAlgo() {
+		metricType, err := getMetricType(dyn.GetMetric())
+		return algo, metricType, err
+	}
+
+	if dyn.GetMetric() != pb.MetricType_METRIC_TYPE_UNSPECIFIED {
+		return 0, table.UnspecifiedMetric, newStatus(codes.InvalidArgument, ReasonInvalidRequest,
+			"metric must not be set for Flex-Algo %s; the metric comes from the Flex-Algo definition", algo)
+	}
+
+	return algo, table.UnspecifiedMetric, nil
 }
 
 func waypointsFromPB(pbWaypoints []*pb.Waypoint) []table.Waypoint {
@@ -546,17 +585,8 @@ func waypointsFromPB(pbWaypoints []*pb.Waypoint) []table.Waypoint {
 	return waypoints
 }
 
-func computeDynamicSegmentList(headendRouterID, endpointRouterID string, pbWaypoints []*pb.Waypoint, metricType table.MetricType, scope cspf.PathScope, ted *table.LsTED) ([]table.Segment, error) {
-	if waypoints := waypointsFromPB(pbWaypoints); len(waypoints) > 0 {
-		segs, err := cspf.WithLooseSourceRouting(headendRouterID, endpointRouterID, waypoints, metricType, scope, ted)
-		if err != nil {
-			return nil, statusFromCSPFError(err)
-		}
-
-		return segs, nil
-	}
-
-	segs, err := cspf.CSPF(headendRouterID, endpointRouterID, metricType, scope, ted)
+func computeDynamicSegmentList(ted *table.LsTED, req cspf.Request) ([]table.Segment, error) {
+	segs, err := cspf.Compute(ted, req)
 	if err != nil {
 		return nil, statusFromCSPFError(err)
 	}
@@ -662,7 +692,6 @@ func (s *APIServer) CreateSRPolicy(_ context.Context, req *pb.CreateSRPolicyRequ
 	return &pb.CreateSRPolicyResponse{}, nil
 }
 
-// validateEndpointFamilies checks that headend and endpoint use the same address family.
 func validateEndpointFamilies(path resolvedPath) error {
 	if path.Headend.IsValid() && path.Endpoint.IsValid() &&
 		table.FamilyOfAddr(path.Headend) != table.FamilyOfAddr(path.Endpoint) {
@@ -1024,9 +1053,9 @@ func tedNode(ted *table.LsTED, routerID string) (*table.LsNode, bool) {
 	return node, true
 }
 
-// resolvePlane resolves the requested underlay plane, defaulting to the
-// node's unique viable plane when unspecified.
-func resolvePlane(node *table.LsNode, pbFamily pb.AddressFamily, pbDataPlane pb.DataPlane) (table.Plane, error) {
+// resolvePlane resolves the requested plane, inferring it from the node
+// when either the address family or data plane is unspecified.
+func resolvePlane(node *table.LsNode, pbFamily pb.AddressFamily, pbDataPlane pb.DataPlane, algo table.Algorithm) (table.Plane, error) {
 	family, err := fromPBAddressFamily(pbFamily)
 	if err != nil {
 		return table.Plane{}, newStatus(codes.InvalidArgument, ReasonInvalidRequest, "%s", err.Error())
@@ -1038,7 +1067,7 @@ func resolvePlane(node *table.LsNode, pbFamily pb.AddressFamily, pbDataPlane pb.
 	}
 
 	if family.IsValid() && dataPlane != table.DPUnspecified {
-		plane := table.Plane{Family: family, DataPlane: dataPlane}
+		plane := table.Plane{Family: family, DataPlane: dataPlane, Algorithm: algo}
 		if err := plane.Validate(); err != nil {
 			return table.Plane{}, newStatus(codes.InvalidArgument, ReasonInvalidRequest, "%s", err.Error())
 		}
@@ -1046,26 +1075,21 @@ func resolvePlane(node *table.LsNode, pbFamily pb.AddressFamily, pbDataPlane pb.
 		return plane, nil
 	}
 
-	plane, err := node.ResolvePlane(family, dataPlane)
+	plane, err := node.ResolvePlane(family, dataPlane, algo)
 	if err != nil {
-		return table.Plane{}, newStatus(codes.FailedPrecondition, ReasonTEDDataIncomplete, "%s", err.Error())
+		return table.Plane{}, newStatus(codes.FailedPrecondition, ReasonTEDDataIncomplete, "%s (algorithm %s)", err.Error(), algo)
 	}
 
 	return plane, nil
 }
 
-func resolvePathScope(ted *table.LsTED, routerID string, pbFamily pb.AddressFamily, pbDataPlane pb.DataPlane) (cspf.PathScope, error) {
+func resolvePlaneForRequest(ted *table.LsTED, routerID string, pbFamily pb.AddressFamily, pbDataPlane pb.DataPlane, algo table.Algorithm) (table.Plane, error) {
 	node, ok := tedNode(ted, routerID)
 	if !ok {
-		return cspf.PathScope{}, newStatus(codes.InvalidArgument, ReasonInvalidRequest, "no node with router ID %s", routerID)
+		return table.Plane{}, newStatus(codes.InvalidArgument, ReasonInvalidRequest, "no node with router ID %s", routerID)
 	}
 
-	plane, err := resolvePlane(node, pbFamily, pbDataPlane)
-	if err != nil {
-		return cspf.PathScope{}, err
-	}
-
-	return cspf.PathScope{Plane: plane}, nil
+	return resolvePlane(node, pbFamily, pbDataPlane, algo)
 }
 
 func getMetricType(metricType pb.MetricType) (table.MetricType, error) {
@@ -1078,6 +1102,8 @@ func getMetricType(metricType pb.MetricType) (table.MetricType, error) {
 		return table.DelayMetric, nil
 	case pb.MetricType_METRIC_TYPE_HOPCOUNT:
 		return table.HopcountMetric, nil
+	case pb.MetricType_METRIC_TYPE_MIN_DELAY:
+		return table.MinDelayMetric, nil
 	default:
 		return 0, newStatus(codes.InvalidArgument, ReasonInvalidRequest, "unknown metric type: %v", metricType)
 	}

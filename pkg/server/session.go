@@ -1924,21 +1924,28 @@ func (ss *Session) computePathFromTED(sr *pcep.StateReport, ted *table.LsTED) ([
 		return nil, fmt.Errorf("failed to extract router IDs: %w", err)
 	}
 
-	metricType := ss.selectMetricType(sr)
+	plane, err := ss.planeFromReport(sr)
+	if err != nil {
+		return nil, fmt.Errorf("resolve underlay plane: %w", err)
+	}
+
+	metricType := table.UnspecifiedMetric
 
 	var waypoints []table.Waypoint
 
 	if cp, ok := ss.storedCandidatePath(sr.LSPObject.PlspID); ok && cp.Dynamic != nil {
-		if cp.Dynamic.Metric != table.UnspecifiedMetric && cp.Dynamic.Metric.IsValid() {
-			metricType = cp.Dynamic.Metric
-		}
-
 		waypoints = cp.Dynamic.Waypoints
 	}
 
-	plane, err := ss.planeFromReport(sr)
-	if err != nil {
-		return nil, fmt.Errorf("resolve underlay plane: %w", err)
+	// Flex-Algo uses the metric defined by the FAD. Only default SPF
+	// takes the metric from the report or stored candidate path.
+	if !plane.Algorithm.IsFlexAlgo() {
+		metricType = ss.selectMetricType(sr)
+
+		if cp, ok := ss.storedCandidatePath(sr.LSPObject.PlspID); ok && cp.Dynamic != nil &&
+			cp.Dynamic.Metric != table.UnspecifiedMetric && cp.Dynamic.Metric.IsValid() {
+			metricType = cp.Dynamic.Metric
+		}
 	}
 
 	ss.logger.Debug("Computed CSPF parameters",
@@ -1946,18 +1953,12 @@ func (ss *Session) computePathFromTED(sr *pcep.StateReport, ted *table.LsTED) ([
 		logger.String("dstRouterID", dstRouterID),
 		logger.String("metricType", metricType.String()),
 		logger.String("family", plane.Family.String()),
-		logger.String("dataPlane", plane.DataPlane.String()))
+		logger.String("dataPlane", plane.DataPlane.String()),
+		logger.String("algorithm", plane.Algorithm.String()))
 
-	scope := cspf.PathScope{Plane: plane}
-
-	var segmentList []table.Segment
-
-	if len(waypoints) > 0 {
-		segmentList, err = cspf.WithLooseSourceRouting(srcRouterID, dstRouterID, waypoints, metricType, scope, ted)
-	} else {
-		segmentList, err = cspf.CSPF(srcRouterID, dstRouterID, metricType, scope, ted)
-	}
-
+	segmentList, err := cspf.Compute(ted, cspf.Request{
+		Src: srcRouterID, Dst: dstRouterID, Waypoints: waypoints, Plane: plane, Metric: metricType,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("CSPF computation failed: %w", err)
 	}

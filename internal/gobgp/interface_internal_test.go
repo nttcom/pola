@@ -56,80 +56,60 @@ func testLsAddrPrefixV4(t *testing.T, prefix string) *api.LsAddrPrefix {
 	}
 }
 
-func TestGetLsPrefix_SidIndex(t *testing.T) {
+func TestGetLsPrefix_PrefixSIDs(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name            string
-		attr            *api.LsAttributePrefix
-		wantSidIndex    uint32
-		wantHasSidIndex bool
+		name     string
+		attr     *api.LsAttributePrefix
+		wantSIDs []table.PrefixSID
 	}{
 		{
-			name:            "no Prefix-SID",
-			attr:            &api.LsAttributePrefix{},
-			wantSidIndex:    0,
-			wantHasSidIndex: false,
+			name:     "no Prefix-SID",
+			attr:     &api.LsAttributePrefix{},
+			wantSIDs: nil,
 		},
 		{
-			name:            "singular Prefix-SID",
-			attr:            &api.LsAttributePrefix{SrPrefixSid: 3},
-			wantSidIndex:    3,
-			wantHasSidIndex: true,
+			name:     "singular Prefix-SID falls back to algorithm 0",
+			attr:     &api.LsAttributePrefix{SrPrefixSid: 3},
+			wantSIDs: []table.PrefixSID{{Algorithm: table.AlgorithmSPF, Index: 3}},
 		},
 		{
-			name: "Prefix-SID index 0 advertised for algorithm 0",
+			name:     "singular Prefix-SID of 0 is not advertised",
+			attr:     &api.LsAttributePrefix{SrPrefixSid: 0},
+			wantSIDs: nil,
+		},
+		{
+			name: "repeated field preserves every algorithm",
 			attr: &api.LsAttributePrefix{
 				SrPrefixSids: []*api.LsAttributePrefixSID{
-					{Algorithm: 0, Sid: 0},
-				},
-			},
-			wantSidIndex:    0,
-			wantHasSidIndex: true,
-		},
-		{
-			name: "Prefix-SID index 0 only for a non-zero algorithm",
-			attr: &api.LsAttributePrefix{
-				SrPrefixSids: []*api.LsAttributePrefixSID{
-					{Algorithm: 128, Sid: 0},
-				},
-			},
-			wantSidIndex:    0,
-			wantHasSidIndex: false,
-		},
-		{
-			name: "singular field kept alongside an algorithm 0 index of 0",
-			attr: &api.LsAttributePrefix{
-				SrPrefixSid: 0,
-				SrPrefixSids: []*api.LsAttributePrefixSID{
-					{Algorithm: 0, Sid: 0},
-				},
-			},
-			wantSidIndex:    0,
-			wantHasSidIndex: true,
-		},
-		{
-			name: "singular field contradicts a list without algorithm 0",
-			attr: &api.LsAttributePrefix{
-				SrPrefixSid: 3,
-				SrPrefixSids: []*api.LsAttributePrefixSID{
-					{Algorithm: 128, Sid: 3},
-				},
-			},
-			wantSidIndex:    0,
-			wantHasSidIndex: false,
-		},
-		{
-			name: "algorithm 0 entry after a Flex-Algo entry wins over the singular field",
-			attr: &api.LsAttributePrefix{
-				SrPrefixSid: 3,
-				SrPrefixSids: []*api.LsAttributePrefixSID{
-					{Algorithm: 128, Sid: 3},
 					{Algorithm: 0, Sid: 16003},
+					{Algorithm: 128, Sid: 7},
 				},
 			},
-			wantSidIndex:    16003,
-			wantHasSidIndex: true,
+			wantSIDs: []table.PrefixSID{
+				{Algorithm: table.AlgorithmSPF, Index: 16003},
+				{Algorithm: 128, Index: 7},
+			},
+		},
+		{
+			name: "repeated field takes precedence over the singular field",
+			attr: &api.LsAttributePrefix{
+				SrPrefixSid: 3,
+				SrPrefixSids: []*api.LsAttributePrefixSID{
+					{Algorithm: 128, Sid: 7},
+				},
+			},
+			wantSIDs: []table.PrefixSID{{Algorithm: 128, Index: 7}},
+		},
+		{
+			name: "repeated field with a zero algorithm 0 index is preserved",
+			attr: &api.LsAttributePrefix{
+				SrPrefixSids: []*api.LsAttributePrefixSID{
+					{Algorithm: 0, Sid: 0},
+				},
+			},
+			wantSIDs: []table.PrefixSID{{Algorithm: table.AlgorithmSPF, Index: 0}},
 		},
 	}
 
@@ -138,10 +118,20 @@ func TestGetLsPrefix_SidIndex(t *testing.T) {
 			t.Parallel()
 			lsPrefix, err := getLsPrefix(testLsAddrPrefixV4(t, "10.0.0.1/32"), tt.attr)
 			require.NoError(t, err)
-			assert.Equal(t, tt.wantSidIndex, lsPrefix.SidIndex)
-			assert.Equal(t, tt.wantHasSidIndex, lsPrefix.HasSidIndex)
+			assert.Equal(t, tt.wantSIDs, lsPrefix.SIDs)
 		})
 	}
+}
+
+func TestGetLsPrefix_AlgorithmOverflowIsRejected(t *testing.T) {
+	t.Parallel()
+
+	attr := &api.LsAttributePrefix{
+		SrPrefixSids: []*api.LsAttributePrefixSID{{Algorithm: 300, Sid: 1}},
+	}
+
+	_, err := getLsPrefix(testLsAddrPrefixV4(t, "10.0.0.1/32"), attr)
+	assert.Error(t, err)
 }
 
 func TestGetLsPrefix_NLRITypesAndErrors(t *testing.T) {
@@ -168,7 +158,7 @@ func TestGetLsPrefix_NLRITypesAndErrors(t *testing.T) {
 
 		want := table.NewLsPrefix(table.NewLsNode(65000, testRouterID1))
 		want.Prefix = netip.MustParsePrefix("2001:db8::/64")
-		want.SidIndex, want.HasSidIndex = 100, true
+		want.SIDs = []table.PrefixSID{{Algorithm: table.AlgorithmSPF, Index: 100}}
 		assert.Equal(t, want, got)
 	})
 
@@ -359,6 +349,101 @@ func TestGetLsNode(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "expected 1 SR Capability TLV, got: 2")
 	})
+
+	t.Run("SR-Algorithm TLV and FAD", func(t *testing.T) {
+		t.Parallel()
+
+		attr := &api.LsAttributeNode{
+			SrAlgorithms: []byte{0, 128},
+			FlexAlgoDefs: []*api.LsAttributeFlexAlgoDef{
+				{
+					Algorithm:          128,
+					MetricType:         1,
+					MetricTypeKnown:    true,
+					CalcType:           0,
+					Priority:           100,
+					ExcludeAnyAffinity: []uint32{1},
+					IncludeAnyAffinity: []uint32{2},
+					IncludeAllAffinity: []uint32{3},
+					DefinitionFlags:    []byte{0x80},
+					ExcludeSrlg:        []uint32{5},
+				},
+			},
+		}
+
+		got, err := getLsNode(nlri, attr)
+		require.NoError(t, err)
+
+		want := table.NewLsNode(65000, testRouterID1)
+		want.SRAlgorithms = []table.Algorithm{0, 128}
+		want.FlexAlgoDefs = map[table.Algorithm]*table.FlexAlgoDefinition{
+			128: {
+				Algorithm:       128,
+				MetricType:      1,
+				MetricTypeKnown: true,
+				Priority:        100,
+				ExcludeAny:      table.Affinity{1},
+				IncludeAny:      table.Affinity{2},
+				IncludeAll:      table.Affinity{3},
+				Flags:           []byte{0x80},
+				ExcludeSRLG:     []uint32{5},
+			},
+		}
+		assert.Equal(t, want, got)
+	})
+
+	t.Run("no SR-Algorithm TLV or FAD leaves both nil", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := getLsNode(nlri, &api.LsAttributeNode{})
+		require.NoError(t, err)
+		assert.Nil(t, got.SRAlgorithms)
+		assert.Nil(t, got.FlexAlgoDefs)
+	})
+
+	t.Run("an out-of-range FAD algorithm is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		attr := &api.LsAttributeNode{
+			FlexAlgoDefs: []*api.LsAttributeFlexAlgoDef{{Algorithm: 300}},
+		}
+
+		_, err := getLsNode(nlri, attr)
+		assert.Error(t, err)
+	})
+
+	t.Run("an out-of-range FAD metric type is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		attr := &api.LsAttributeNode{
+			FlexAlgoDefs: []*api.LsAttributeFlexAlgoDef{{Algorithm: 128, MetricType: 300}},
+		}
+
+		_, err := getLsNode(nlri, attr)
+		assert.Error(t, err)
+	})
+
+	t.Run("an out-of-range FAD calculation type is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		attr := &api.LsAttributeNode{
+			FlexAlgoDefs: []*api.LsAttributeFlexAlgoDef{{Algorithm: 128, CalcType: 300}},
+		}
+
+		_, err := getLsNode(nlri, attr)
+		assert.Error(t, err)
+	})
+
+	t.Run("an out-of-range FAD priority is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		attr := &api.LsAttributeNode{
+			FlexAlgoDefs: []*api.LsAttributeFlexAlgoDef{{Algorithm: 128, Priority: 300}},
+		}
+
+		_, err := getLsNode(nlri, attr)
+		assert.Error(t, err)
+	})
 }
 
 func TestAdjSIDsFromAPI(t *testing.T) {
@@ -464,6 +549,25 @@ func TestGetLsLink(t *testing.T) {
 					Local:   table.LinkEndpoint{Node: expectedLocal, IPv4: netip.MustParseAddr("10.0.0.1")},
 					Remote:  table.LinkEndpoint{Node: expectedRemote, IPv4: netip.MustParseAddr("10.0.0.2")},
 					Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 10)},
+				},
+			},
+			{
+				name: "Flex-Algo link attributes: admin group, EAG, SRLGs, and min-delay",
+				desc: &api.LsLinkDescriptor{InterfaceAddrIpv4: "10.0.0.1", NeighborAddrIpv4: "10.0.0.2"},
+				attr: &api.LsAttributeLink{
+					IgpMetric:                  10,
+					AdminGroup:                 0b0101,
+					ExtendedAdminGroup:         []uint32{0b1010, 0b0001},
+					Srlgs:                      []uint32{100, 200},
+					MinUnidirectionalLinkDelay: 15,
+				},
+				want: &table.LsLink{
+					Local:              table.LinkEndpoint{Node: expectedLocal, IPv4: netip.MustParseAddr("10.0.0.1")},
+					Remote:             table.LinkEndpoint{Node: expectedRemote, IPv4: netip.MustParseAddr("10.0.0.2")},
+					Metrics:            []*table.Metric{table.NewMetric(table.IGPMetric, 10), table.NewMetric(table.MinDelayMetric, 15)},
+					AdminGroup:         0b0101,
+					ExtendedAdminGroup: []uint32{0b1010, 0b0001},
+					SRLGs:              []uint32{100, 200},
 				},
 			},
 			{

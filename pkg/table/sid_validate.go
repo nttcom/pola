@@ -261,21 +261,22 @@ func (idx *SIDIndex) nextHopNAI(owner string, n segmentNAI) (string, error) {
 	return ownerUnknown, nil
 }
 
-// addNodePrefixSIDs registers SR-MPLS prefix SIDs.
 func (idx *SIDIndex) addNodePrefixSIDs(node *LsNode) {
-	// Without an SRGB, a Prefix-SID index cannot be converted to a label.
+	// Without an SRGB, a Prefix-SID index cannot be mapped to a label.
 	if node.SrgbBegin == 0 {
 		return
 	}
 
 	for _, p := range node.Prefixes {
-		if !p.HasPrefixSID() {
+		if p == nil {
 			continue
 		}
 
-		if label, ok := srgbLabel(node, p.SidIndex); ok {
-			idx.mplsSIDs[label] = struct{}{}
-			mergeSIDOwner(idx.mplsNodeSIDOwner, label, node.RouterID)
+		for _, s := range p.SIDs {
+			if label, ok := srgbLabel(node, s.Index); ok {
+				idx.mplsSIDs[label] = struct{}{}
+				mergeSIDOwner(idx.mplsNodeSIDOwner, label, node.RouterID)
+			}
 		}
 	}
 }

@@ -64,6 +64,8 @@ enum SRPolicyState {
 }
 
 message DynamicPath {
+  // Required for the default SPF algorithm; unset for Flex-Algo, which uses
+  // the metric defined in the FAD (RFC 9350 §5.1).
   MetricType metric = 1;
   // Unspecified uses the unique viable data plane; rejected if ambiguous.
   DataPlane data_plane = 2;
@@ -71,6 +73,9 @@ message DynamicPath {
   // Pola extension; no IETF counterpart.
   AddressFamily underlay_family = 3;
   repeated Waypoint waypoints = 4;
+  // IGP algorithm (RFC 9350 §4): 0 = default SPF, 128-255 = Flex-Algo.
+  // 1-127 are invalid.
+  uint32 algorithm = 5;
 }
 
 message ExplicitPath {
@@ -357,9 +362,17 @@ message LsSrv6SID {
   repeated MultiTopoID multi_topo_ids = 4;
 }
 
+message LsPrefixSID {
+  uint32 algorithm = 1;
+  uint32 index = 2;
+  uint32 flags = 3;
+}
+
 message LsPrefix {
   string prefix = 1;
-  optional uint32 sid_index = 2;
+  repeated LsPrefixSID sids = 3;
+  reserved 2;
+  reserved "sid_index";
 }
 
 enum MetricType {
@@ -368,6 +381,8 @@ enum MetricType {
   METRIC_TYPE_TE = 2;
   METRIC_TYPE_DELAY = 3;
   METRIC_TYPE_HOPCOUNT = 4;
+  // Minimum unidirectional link delay; Flex-Algo Metric-Type 1 (RFC 8570 §4.2).
+  METRIC_TYPE_MIN_DELAY = 5;
 }
 
 message Metric {
@@ -407,6 +422,25 @@ message LsLink {
   // Replaced by local, remote, adj_sids, and srv6_end_x_sids.
   reserved 6 to 9;
   reserved "local_router_id", "local_asn", "local_ip", "remote_router_id", "remote_asn", "remote_ip", "adj_sid", "srv6_end_x_sid";
+
+  // Administrative Group (RFC 5305 §3.1); absent and zero are indistinguishable.
+  uint32 admin_group = 10;
+  repeated uint32 extended_admin_group = 11;
+  repeated uint32 srlgs = 12;
+}
+
+// Flexible Algorithm Definition (RFC 9351 §3).
+message LsFlexAlgoDef {
+  uint32 algorithm = 1;
+  uint32 metric_type = 2;
+  bool metric_type_known = 3;
+  uint32 calc_type = 4;
+  uint32 priority = 5;
+  repeated uint32 exclude_any_affinity = 6;
+  repeated uint32 include_any_affinity = 7;
+  repeated uint32 include_all_affinity = 8;
+  bytes definition_flags = 9;
+  repeated uint32 exclude_srlg = 10;
 }
 
 message LsNode {
@@ -419,6 +453,9 @@ message LsNode {
   repeated LsLink links = 7;
   repeated LsPrefix prefixes = 8;
   repeated LsSrv6SID srv6_sids = 9;
+  // SR-Algorithm TLV (RFC 9085 §2.1.2).
+  repeated uint32 sr_algorithms = 10;
+  repeated LsFlexAlgoDef flex_algo_defs = 11;
 }
 
 message GetSessionListRequest {

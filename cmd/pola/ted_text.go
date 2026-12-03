@@ -38,6 +38,11 @@ func writeTEDNodeBasicText(ew *errWriter, node tedNodeView) {
 	ew.printf("  Hostname: %s\n", node.Hostname)
 	ew.printf("  ISIS Area ID: %s\n", node.IsisAreaID)
 	ew.printf("  SRGB: %d - %d\n", node.Srgb.Begin, node.Srgb.End)
+	ew.printf("  SR-Algorithms: %v\n", node.SRAlgorithms)
+
+	for _, d := range node.FlexAlgoDefs {
+		ew.printf("  Flex-Algo %d: MetricType: %d, CalcType: %d, Priority: %d\n", d.Algorithm, d.MetricType, d.CalcType, d.Priority)
+	}
 }
 
 func writeTEDNodePrefixesText(ew *errWriter, node tedNodeView) {
@@ -46,8 +51,8 @@ func writeTEDNodePrefixesText(ew *errWriter, node tedNodeView) {
 	for _, p := range node.Prefixes {
 		ew.printf("    %s\n", p.Prefix)
 
-		if p.SidIndex != nil {
-			ew.printf("      index: %d\n", *p.SidIndex)
+		for _, s := range p.SIDs {
+			ew.printf("      algorithm: %d, index: %d\n", s.Algorithm, s.Index)
 		}
 	}
 }
@@ -73,6 +78,7 @@ func orNone(s string) string {
 func writeTEDLinkText(ew *errWriter, link tedLinkView) {
 	ew.printf("    Local: %s Remote: %s\n", linkEndpointDisplay(link.Local), linkEndpointDisplay(link.Remote))
 	ew.printf("      RemoteRouterID: %s\n", orNone(link.Remote.RouterID))
+	ew.printf("      AdminGroup: %d, ExtendedAdminGroup: %v, SRLGs: %v\n", link.AdminGroup, link.ExtendedAdminGroup, link.SRLGs)
 
 	ew.println("      Metrics:")
 

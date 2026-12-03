@@ -7,11 +7,14 @@
 package main
 
 const (
-	reasonTEDDisabled          = "TED_DISABLED"
-	reasonTEDNotSynced         = "TED_NOT_SYNCED"
-	reasonDestinationUnreach   = "DESTINATION_UNREACHABLE"
-	reasonMetricNotCarried     = "METRIC_NOT_CARRIED"
-	reasonPCEPSessionNotSynced = "PCEP_SESSION_NOT_SYNCED"
-	reasonPCEPSessionNotFound  = "PCEP_SESSION_NOT_FOUND"
-	reasonSIDValidationFailed  = "SID_VALIDATION_FAILED"
+	reasonTEDDisabled              = "TED_DISABLED"
+	reasonTEDNotSynced             = "TED_NOT_SYNCED"
+	reasonDestinationUnreach       = "DESTINATION_UNREACHABLE"
+	reasonMetricNotCarried         = "METRIC_NOT_CARRIED"
+	reasonPCEPSessionNotSynced     = "PCEP_SESSION_NOT_SYNCED"
+	reasonPCEPSessionNotFound      = "PCEP_SESSION_NOT_FOUND"
+	reasonSIDValidationFailed      = "SID_VALIDATION_FAILED"
+	reasonFlexAlgoDefNotFound      = "FLEX_ALGO_DEFINITION_NOT_FOUND"
+	reasonFlexAlgoUnsupported      = "FLEX_ALGO_UNSUPPORTED"
+	reasonFlexAlgoNotParticipating = "FLEX_ALGO_NOT_PARTICIPATING"
 )

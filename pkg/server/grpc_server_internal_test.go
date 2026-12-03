@@ -410,7 +410,7 @@ func TestValidateSIDs_MissingSID(t *testing.T) {
 		RouterID:  testRouterID1,
 		SrgbBegin: 16000,
 		Prefixes: []*table.LsPrefix{
-			{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SidIndex: 3, HasSidIndex: true},
+			{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{{Index: 3}}},
 		},
 	}
 	ted := &table.LsTED{Nodes: map[string]*table.LsNode{node.RouterID: node}}
@@ -433,7 +433,7 @@ func TestValidateSIDs_HeadendAddressNotFoundInTED(t *testing.T) {
 		RouterID:  testRouterID1,
 		SrgbBegin: 16000,
 		Prefixes: []*table.LsPrefix{
-			{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SidIndex: 3, HasSidIndex: true},
+			{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{{Index: 3}}},
 		},
 	}
 	ted := &table.LsTED{Nodes: map[string]*table.LsNode{node.RouterID: node}}
@@ -484,7 +484,7 @@ func TestValidateSIDs_AllKnownSucceeds(t *testing.T) {
 		RouterID:  testRouterID1,
 		SrgbBegin: 16000,
 		Prefixes: []*table.LsPrefix{
-			{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SidIndex: 3, HasSidIndex: true},
+			{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{{Index: 3}}},
 		},
 	}
 	ted := &table.LsTED{Nodes: map[string]*table.LsNode{node.RouterID: node}}
@@ -694,31 +694,36 @@ func TestServeGRPC_ErrServerStoppedIsNotReported(t *testing.T) {
 	assert.NoError(t, err, "grpc.ErrServerStopped from Serve called after Stop must not be reported as a failure")
 }
 
-func TestConvertLsPrefixes_SidIndexPresence(t *testing.T) {
+func TestConvertLsPrefixes_SIDs(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name         string
-		prefix       *table.LsPrefix
-		wantSet      bool
-		wantSidIndex uint32
+		name     string
+		prefix   *table.LsPrefix
+		wantSIDs []*pb.LsPrefixSID
 	}{
 		{
-			name:    "no Prefix-SID",
-			prefix:  &table.LsPrefix{Prefix: netip.MustParsePrefix("10.0.0.1/32")},
-			wantSet: false,
+			name:     "no Prefix-SID",
+			prefix:   &table.LsPrefix{Prefix: netip.MustParsePrefix("10.0.0.1/32")},
+			wantSIDs: nil,
 		},
 		{
-			name:         "Prefix-SID index 0",
-			prefix:       &table.LsPrefix{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SidIndex: 0, HasSidIndex: true},
-			wantSet:      true,
-			wantSidIndex: 0,
+			name:     "Prefix-SID index 0",
+			prefix:   &table.LsPrefix{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{{Index: 0}}},
+			wantSIDs: []*pb.LsPrefixSID{{Algorithm: 0, Index: 0}},
 		},
 		{
-			name:         "Prefix-SID index 16000",
-			prefix:       &table.LsPrefix{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SidIndex: 16000, HasSidIndex: true},
-			wantSet:      true,
-			wantSidIndex: 16000,
+			name:     "Prefix-SID index 16000",
+			prefix:   &table.LsPrefix{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{{Index: 16000}}},
+			wantSIDs: []*pb.LsPrefixSID{{Algorithm: 0, Index: 16000}},
+		},
+		{
+			name: "multiple algorithms",
+			prefix: &table.LsPrefix{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{
+				{Algorithm: 0, Index: 16000},
+				{Algorithm: 128, Index: 7},
+			}},
+			wantSIDs: []*pb.LsPrefixSID{{Algorithm: 0, Index: 16000}, {Algorithm: 128, Index: 7}},
 		},
 	}
 
@@ -728,11 +733,7 @@ func TestConvertLsPrefixes_SidIndexPresence(t *testing.T) {
 
 			got := convertLsPrefixes([]*table.LsPrefix{tt.prefix})
 			require.Len(t, got, 1)
-			require.Equal(t, tt.wantSet, got[0].SidIndex != nil, "sid_index set")
-
-			if tt.wantSet {
-				assert.Equal(t, tt.wantSidIndex, got[0].GetSidIndex())
-			}
+			assert.Equal(t, tt.wantSIDs, got[0].GetSids())
 		})
 	}
 }
@@ -1374,7 +1375,7 @@ func TestComputeDynamicSegmentList_HopcountPrefersFewerHops(t *testing.T) {
 			SrgbBegin: 16000,
 			SrgbEnd:   17000,
 			Prefixes: []*table.LsPrefix{
-				{Prefix: netip.MustParsePrefix(fmt.Sprintf("10.0.0.%d/32", sidIndex)), SidIndex: sidIndex, HasSidIndex: true},
+				{Prefix: netip.MustParsePrefix(fmt.Sprintf("10.0.0.%d/32", sidIndex)), SIDs: []table.PrefixSID{{Index: sidIndex}}},
 			},
 		}
 	}
@@ -1385,9 +1386,9 @@ func TestComputeDynamicSegmentList_HopcountPrefersFewerHops(t *testing.T) {
 	nodeB.Links = []*table.LsLink{testIPv4Link(nodeB, nodeD)}
 
 	ted := &table.LsTED{Nodes: map[string]*table.LsNode{"A": nodeA, "B": nodeB, "D": nodeD}}
-	scope := cspf.PathScope{Plane: table.Plane{Family: table.AFIPv4, DataPlane: table.DPSRMPLS}}
+	plane := table.Plane{Family: table.AFIPv4, DataPlane: table.DPSRMPLS}
 
-	segs, err := computeDynamicSegmentList("A", "D", nil, table.HopcountMetric, scope, ted)
+	segs, err := computeDynamicSegmentList(ted, cspf.Request{Src: "A", Dst: "D", Plane: plane, Metric: table.HopcountMetric})
 	require.NoError(t, err)
 	require.Len(t, segs, 1, "expected the direct 1-hop path over the 2-hop detour")
 
@@ -1405,7 +1406,7 @@ func TestComputeDynamicSegmentList_WithWaypointsForcesTransit(t *testing.T) {
 			SrgbBegin: 16000,
 			SrgbEnd:   17000,
 			Prefixes: []*table.LsPrefix{
-				{Prefix: netip.MustParsePrefix(fmt.Sprintf("10.0.0.%d/32", sidIndex)), SidIndex: sidIndex, HasSidIndex: true},
+				{Prefix: netip.MustParsePrefix(fmt.Sprintf("10.0.0.%d/32", sidIndex)), SIDs: []table.PrefixSID{{Index: sidIndex}}},
 			},
 		}
 	}
@@ -1415,9 +1416,11 @@ func TestComputeDynamicSegmentList_WithWaypointsForcesTransit(t *testing.T) {
 	nodeA.Links = []*table.LsLink{testIPv4Link(nodeA, nodeD), testIPv4Link(nodeA, nodeB)}
 	nodeB.Links = []*table.LsLink{testIPv4Link(nodeB, nodeD)}
 	ted := &table.LsTED{Nodes: map[string]*table.LsNode{"A": nodeA, "B": nodeB, "D": nodeD}}
-	scope := cspf.PathScope{Plane: table.Plane{Family: table.AFIPv4, DataPlane: table.DPSRMPLS}}
+	plane := table.Plane{Family: table.AFIPv4, DataPlane: table.DPSRMPLS}
 
-	segs, err := computeDynamicSegmentList("A", "D", []*pb.Waypoint{{RouterId: "B"}}, table.HopcountMetric, scope, ted)
+	segs, err := computeDynamicSegmentList(ted, cspf.Request{
+		Src: "A", Dst: "D", Waypoints: waypointsFromPB([]*pb.Waypoint{{RouterId: "B"}}), Plane: plane, Metric: table.HopcountMetric,
+	})
 	require.NoError(t, err)
 	require.Len(t, segs, 2, "expected the direct 1-hop A-D path to be overridden by the B waypoint")
 
@@ -1588,7 +1591,7 @@ func TestResolveDynamicPolicy_MetricError(t *testing.T) {
 
 	node := &table.LsNode{
 		RouterID: "A", SrgbBegin: 16000, SrgbEnd: 17000,
-		Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SidIndex: 1, HasSidIndex: true}},
+		Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{{Index: 1}}}},
 	}
 	ted := &table.LsTED{Nodes: map[string]*table.LsNode{"A": node}}
 	s := newTestAPIServer(ted)
@@ -1625,6 +1628,136 @@ func TestResolveDynamicPolicy_HeadendWithoutViablePlane(t *testing.T) {
 	assert.Error(t, err, "expected a headend node without a Node SID to be rejected before CSPF runs")
 }
 
+func TestAlgorithmFromPB(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		in      uint32
+		want    table.Algorithm
+		wantErr bool
+	}{
+		{"SPF", 0, table.AlgorithmSPF, false},
+		{"Flex-Algo minimum", 128, 128, false},
+		{"Flex-Algo maximum", 255, 255, false},
+		{"Strict SPF is unsupported", 1, 0, true},
+		{"reserved value is unsupported", 127, 0, true},
+		{"value above uint8 range is rejected", 256, 0, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := algorithmFromPB(tt.in)
+			if tt.wantErr {
+				st, ok := status.FromError(err)
+				require.True(t, ok)
+				assert.Equal(t, codes.InvalidArgument, st.Code())
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestAlgorithmAndMetricFromPB_InvalidAlgorithmPropagates(t *testing.T) {
+	t.Parallel()
+
+	_, _, err := algorithmAndMetricFromPB(&pb.DynamicPath{Algorithm: math.MaxUint32})
+	require.Error(t, err)
+
+	st, ok := status.FromError(err)
+	require.True(t, ok)
+	assert.Equal(t, codes.InvalidArgument, st.Code())
+}
+
+func TestResolveDynamicPolicy_FlexAlgo(t *testing.T) {
+	t.Parallel()
+
+	fad := &table.FlexAlgoDefinition{Algorithm: 128, MetricTypeKnown: true, Priority: 100}
+	nodeA := &table.LsNode{
+		RouterID: "A", SrgbBegin: 16000, SrgbEnd: 17000,
+		SRAlgorithms: []table.Algorithm{0, 128},
+		FlexAlgoDefs: map[table.Algorithm]*table.FlexAlgoDefinition{128: fad},
+		Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{
+			{Algorithm: 0, Index: 1}, {Algorithm: 128, Index: 11},
+		}}},
+	}
+	nodeD := &table.LsNode{
+		RouterID: "D", SrgbBegin: 16000, SrgbEnd: 17000,
+		SRAlgorithms: []table.Algorithm{0, 128},
+		FlexAlgoDefs: map[table.Algorithm]*table.FlexAlgoDefinition{128: fad},
+		Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.4/32"), SIDs: []table.PrefixSID{
+			{Algorithm: 0, Index: 4}, {Algorithm: 128, Index: 14},
+		}}},
+	}
+	flexAlgoLink := testIPv4Link(nodeA, nodeD)
+	flexAlgoLink.Metrics = []*table.Metric{table.NewMetric(table.IGPMetric, 1)}
+	nodeA.Links = []*table.LsLink{flexAlgoLink}
+
+	t.Run("metric set together with a Flex-Algo is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		ted := &table.LsTED{Nodes: map[string]*table.LsNode{"A": nodeA, "D": nodeD}}
+		s := newTestAPIServer(ted)
+		spec := table.EndpointSpec{HeadendRouterID: "A", EndpointRouterID: "D"}
+		dyn := &pb.DynamicPath{Metric: pb.MetricType_METRIC_TYPE_IGP, Algorithm: 128, DataPlane: pb.DataPlane_DATA_PLANE_SR_MPLS, UnderlayFamily: pb.AddressFamily_ADDRESS_FAMILY_IPV4}
+
+		_, err := resolveDynamicPolicy(s, &pb.CreateSRPolicyRequest{}, spec, dyn, 100)
+		require.Error(t, err)
+
+		st, ok := status.FromError(err)
+		require.True(t, ok)
+		assert.Equal(t, codes.InvalidArgument, st.Code())
+	})
+
+	t.Run("a missing Flex-Algo definition is a failed precondition", func(t *testing.T) {
+		t.Parallel()
+
+		noFADNodeA := &table.LsNode{
+			RouterID: "A", SrgbBegin: 16000, SrgbEnd: 17000, SRAlgorithms: []table.Algorithm{0, 128},
+			Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{{Algorithm: 128, Index: 11}}}},
+		}
+		noFADNodeD := &table.LsNode{
+			RouterID: "D", SrgbBegin: 16000, SrgbEnd: 17000, SRAlgorithms: []table.Algorithm{0, 128},
+			Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.4/32"), SIDs: []table.PrefixSID{{Algorithm: 128, Index: 14}}}},
+		}
+		noFADNodeA.Links = []*table.LsLink{testIPv4Link(noFADNodeA, noFADNodeD)}
+
+		ted := &table.LsTED{Nodes: map[string]*table.LsNode{"A": noFADNodeA, "D": noFADNodeD}}
+		s := newTestAPIServer(ted)
+		spec := table.EndpointSpec{HeadendRouterID: "A", EndpointRouterID: "D"}
+		dyn := &pb.DynamicPath{Algorithm: 128, DataPlane: pb.DataPlane_DATA_PLANE_SR_MPLS, UnderlayFamily: pb.AddressFamily_ADDRESS_FAMILY_IPV4}
+
+		_, err := resolveDynamicPolicy(s, &pb.CreateSRPolicyRequest{}, spec, dyn, 100)
+		require.Error(t, err)
+
+		st, ok := status.FromError(err)
+		require.True(t, ok)
+		assert.Equal(t, codes.FailedPrecondition, st.Code())
+	})
+
+	t.Run("a valid Flex-Algo request stores UnspecifiedMetric and the algorithm", func(t *testing.T) {
+		t.Parallel()
+
+		ted := &table.LsTED{Nodes: map[string]*table.LsNode{"A": nodeA, "D": nodeD}}
+		s := newTestAPIServer(ted)
+		spec := table.EndpointSpec{HeadendRouterID: "A", EndpointRouterID: "D"}
+		dyn := &pb.DynamicPath{Algorithm: 128, DataPlane: pb.DataPlane_DATA_PLANE_SR_MPLS, UnderlayFamily: pb.AddressFamily_ADDRESS_FAMILY_IPV4}
+
+		path, err := resolveDynamicPolicy(s, &pb.CreateSRPolicyRequest{}, spec, dyn, 100)
+		require.NoError(t, err)
+		require.NotNil(t, path.CandidatePath.Dynamic)
+		assert.Equal(t, table.UnspecifiedMetric, path.CandidatePath.Dynamic.Metric)
+		assert.Equal(t, table.Algorithm(128), path.CandidatePath.Dynamic.Plane.Algorithm)
+		require.Len(t, path.SegmentList, 1)
+		assert.Equal(t, table.NewSegmentSRMPLS(16014), path.SegmentList[0])
+	})
+}
+
 func TestGetMetricType(t *testing.T) {
 	t.Parallel()
 
@@ -1638,6 +1771,7 @@ func TestGetMetricType(t *testing.T) {
 		{name: "TE", in: pb.MetricType_METRIC_TYPE_TE, want: table.TEMetric},
 		{name: "delay", in: pb.MetricType_METRIC_TYPE_DELAY, want: table.DelayMetric},
 		{name: "hopcount", in: pb.MetricType_METRIC_TYPE_HOPCOUNT, want: table.HopcountMetric},
+		{name: "min-delay", in: pb.MetricType_METRIC_TYPE_MIN_DELAY, want: table.MinDelayMetric},
 		{name: "unspecified is an error", in: pb.MetricType_METRIC_TYPE_UNSPECIFIED, wantErr: true},
 		{name: "value outside the enum is an error", in: pb.MetricType(99), wantErr: true},
 	}
@@ -1829,12 +1963,12 @@ func TestResolvePlane(t *testing.T) {
 
 	srMPLSNode := &table.LsNode{
 		RouterID: "r1", SrgbBegin: 16000, SrgbEnd: 17000,
-		Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SidIndex: 1, HasSidIndex: true}},
+		Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{{Index: 1}}}},
 	}
 
 	dualPlaneNode := &table.LsNode{
 		RouterID: "r2", SrgbBegin: 16000, SrgbEnd: 17000,
-		Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.2/32"), SidIndex: 2, HasSidIndex: true}},
+		Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.2/32"), SIDs: []table.PrefixSID{{Index: 2}}}},
 		SRv6SIDs: []*table.LsSrv6SID{{Sids: []string{testSRv6SID1}}},
 	}
 
@@ -1917,7 +2051,7 @@ func TestResolvePlane(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			plane, err := resolvePlane(tt.node, tt.family, tt.dataPlane)
+			plane, err := resolvePlane(tt.node, tt.family, tt.dataPlane, table.AlgorithmSPF)
 			if tt.wantErr != "" {
 				assert.ErrorContains(t, err, tt.wantErr)
 				return
@@ -2286,11 +2420,11 @@ func TestResolveDynamicPolicy_TEDAvailability(t *testing.T) {
 
 	srcNode := &table.LsNode{
 		ASN: 65000, RouterID: "r1", SrgbBegin: 16000, SrgbEnd: 17000,
-		Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SidIndex: 1, HasSidIndex: true}},
+		Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{{Index: 1}}}},
 	}
 	dstNode := &table.LsNode{
 		ASN: 65000, RouterID: "r2", SrgbBegin: 16000, SrgbEnd: 17000,
-		Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.2/32"), SidIndex: 2, HasSidIndex: true}},
+		Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.2/32"), SIDs: []table.PrefixSID{{Index: 2}}}},
 	}
 	srcNode.Links = []*table.LsLink{testIPv4Link(srcNode, dstNode)}
 	ted := &table.LsTED{Nodes: map[string]*table.LsNode{"r1": srcNode, "r2": dstNode}}
@@ -2448,7 +2582,7 @@ func TestCreateSRPolicy(t *testing.T) {
 	srcNode := &table.LsNode{ASN: 65000, RouterID: "r1", Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.1/32")}}}
 	dstNode := &table.LsNode{
 		ASN: 65000, RouterID: "r2", SrgbBegin: 16000,
-		Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.2/32"), SidIndex: 3, HasSidIndex: true}},
+		Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.2/32"), SIDs: []table.PrefixSID{{Index: 3}}}},
 	}
 	ted := &table.LsTED{Nodes: map[string]*table.LsNode{srcNode.RouterID: srcNode, dstNode.RouterID: dstNode}}
 
@@ -2628,14 +2762,14 @@ func TestCreateSRPolicy_EndpointFamilyIndependentOfUnderlayPlane(t *testing.T) {
 			ASN: 1, RouterID: "A", SrgbBegin: 16000, SrgbEnd: 17000,
 			Prefixes: []*table.LsPrefix{
 				{Prefix: netip.MustParsePrefix("10.0.0.1/32")},
-				{Prefix: netip.MustParsePrefix("2001:db8:a::/64"), SidIndex: 1, HasSidIndex: true},
+				{Prefix: netip.MustParsePrefix("2001:db8:a::/64"), SIDs: []table.PrefixSID{{Index: 1}}},
 			},
 		}
 		dstNode := &table.LsNode{
 			ASN: 1, RouterID: "B", SrgbBegin: 16000, SrgbEnd: 17000,
 			Prefixes: []*table.LsPrefix{
 				{Prefix: netip.MustParsePrefix("10.0.0.2/32")},
-				{Prefix: netip.MustParsePrefix("2001:db8:b::/64"), SidIndex: 2, HasSidIndex: true},
+				{Prefix: netip.MustParsePrefix("2001:db8:b::/64"), SIDs: []table.PrefixSID{{Index: 2}}},
 			},
 		}
 		link := table.NewLsLink(srcNode, dstNode)
@@ -2690,14 +2824,14 @@ func TestCreateSRPolicy_EndpointFamilyIndependentOfUnderlayPlane(t *testing.T) {
 			ASN: 1, RouterID: "C", SrgbBegin: 16000, SrgbEnd: 17000,
 			Prefixes: []*table.LsPrefix{
 				{Prefix: netip.MustParsePrefix("2001:db8:c::1/128")},
-				{Prefix: netip.MustParsePrefix("10.0.1.0/24"), SidIndex: 1, HasSidIndex: true},
+				{Prefix: netip.MustParsePrefix("10.0.1.0/24"), SIDs: []table.PrefixSID{{Index: 1}}},
 			},
 		}
 		dstNode := &table.LsNode{
 			ASN: 1, RouterID: "D", SrgbBegin: 16000, SrgbEnd: 17000,
 			Prefixes: []*table.LsPrefix{
 				{Prefix: netip.MustParsePrefix("2001:db8:d::1/128")},
-				{Prefix: netip.MustParsePrefix("10.0.2.0/24"), SidIndex: 2, HasSidIndex: true},
+				{Prefix: netip.MustParsePrefix("10.0.2.0/24"), SIDs: []table.PrefixSID{{Index: 2}}},
 			},
 		}
 		link := table.NewLsLink(srcNode, dstNode)
@@ -2790,7 +2924,7 @@ func TestCreateSRPolicy_StatusCodes(t *testing.T) {
 			return &table.LsNode{
 				ASN: 65000, RouterID: routerID, SrgbBegin: 16000, SrgbEnd: 17000,
 				Prefixes: []*table.LsPrefix{
-					{Prefix: netip.MustParsePrefix(loopback + "/32"), SidIndex: sidIndex, HasSidIndex: true},
+					{Prefix: netip.MustParsePrefix(loopback + "/32"), SIDs: []table.PrefixSID{{Index: sidIndex}}},
 				},
 			}
 		}
@@ -3681,7 +3815,7 @@ func TestGetTED_ConvertsFullNode(t *testing.T) {
 	}
 
 	node.Prefixes = []*table.LsPrefix{
-		{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SidIndex: 0, HasSidIndex: true},
+		{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{{Index: 0}}},
 		{Prefix: netip.MustParsePrefix("10.0.0.0/24")},
 		nil,
 	}
@@ -3743,7 +3877,7 @@ func TestGetTED_ConvertsFullNode(t *testing.T) {
 			},
 		},
 		Prefixes: []*pb.LsPrefix{
-			{Prefix: "10.0.0.1/32", SidIndex: proto.Uint32(0)},
+			{Prefix: "10.0.0.1/32", Sids: []*pb.LsPrefixSID{{Algorithm: 0, Index: 0}}},
 			{Prefix: "10.0.0.0/24"},
 		},
 		Srv6Sids: []*pb.LsSrv6SID{
@@ -3859,10 +3993,10 @@ func TestWrapStatusError_DetailsCannotBeAttachedToOKStatus(t *testing.T) {
 	assert.NoError(t, got, "an OK status carries no error")
 }
 
-func TestResolvePathScope_NilTED(t *testing.T) {
+func TestResolvePlaneForRequest_NilTED(t *testing.T) {
 	t.Parallel()
 
-	_, err := resolvePathScope(nil, "1.1.1.1", pb.AddressFamily_ADDRESS_FAMILY_UNSPECIFIED, pb.DataPlane_DATA_PLANE_UNSPECIFIED)
+	_, err := resolvePlaneForRequest(nil, "1.1.1.1", pb.AddressFamily_ADDRESS_FAMILY_UNSPECIFIED, pb.DataPlane_DATA_PLANE_UNSPECIFIED, table.AlgorithmSPF)
 	require.Error(t, err)
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 }
