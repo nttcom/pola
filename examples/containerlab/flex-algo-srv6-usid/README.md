@@ -80,12 +80,95 @@ algorithm's locator:
 
 ```bash
 $ ssh clab-flex-algo-srv6-usid-pe02 -l admin
-admin@pe02> show spring-traffic-engineering lsp name pe02-algo130 detail
-admin@pe02> traceroute fcbb:bb03:1001:: no-resolve
-```
 
-The traceroute verifies forwarding to the locator only. IOS-XR 24.4.1 ignores PCE-initiated
-SRv6 policies, and multi-uSID forwarding through IOS-XR transit routers is not verified.
+admin@pe02> show spring-traffic-engineering lsp name pe02-algo129 detail
+E = Entropy-label Capability
+
+Name: pe02-algo129
+  Tunnel-source: Path computation element protocol(PCEP)
+  Tunnel Forward Type: SRV6
+  To: fd00:ffff::1-129<c6>
+  From: fd00:ffff::2
+  State: Up
+    Path Status: NA
+    Outgoing interface: NA
+    Delegation compute constraints info:
+      Actual-Bandwidth from PCUpdate: 0
+      Bandwidth-Requested from PCUpdate: 0
+      Setup-Priority: 0
+      Reservation-Priority: 0
+    Auto-translate status: Disabled Auto-translate result: N/A
+    BFD status: N/A BFD name: N/A
+    BFD remote-discriminator: N/A
+    Segment ID : 128
+    ERO Valid: true
+      SR-ERO hop count: 2
+        Hop 1 (Strict):
+          NAI: IPv6 Node ID, Node address: fcbb:bb02:1003::
+          SID type: Micro SRv6 SID, Value: fcbb:bb02:1003::
+          SSTLV: BL: 32, NL: 16, FL: 0, AL: 80
+          Endpoint Behavior: End with NEXT-CSID, PSP & USD
+        Hop 2 (Strict):
+          NAI: IPv6 Node ID, Node address: fcbb:bb02:1001::
+          SID type: Micro SRv6 SID, Value: fcbb:bb02:1001::
+          SSTLV: BL: 32, NL: 16, FL: 0, AL: 80
+          Endpoint Behavior: End with NEXT-CSID, PSP & USD
+
+
+Total displayed LSPs: 1 (Up: 1, Down: 0, Initializing: 0)
+
+admin@pe02> show spring-traffic-engineering lsp name pe02-algo130 detail
+E = Entropy-label Capability
+
+Name: pe02-algo130
+  Tunnel-source: Path computation element protocol(PCEP)
+  Tunnel Forward Type: SRV6
+  To: fd00:ffff::1-130<c6>
+  From: fd00:ffff::2
+  State: Up
+    Path Status: NA
+    Outgoing interface: NA
+    Delegation compute constraints info:
+      Actual-Bandwidth from PCUpdate: 0
+      Bandwidth-Requested from PCUpdate: 0
+      Setup-Priority: 0
+      Reservation-Priority: 0
+    Auto-translate status: Disabled Auto-translate result: N/A
+    BFD status: N/A BFD name: N/A
+    BFD remote-discriminator: N/A
+    Segment ID : 128
+    ERO Valid: true
+      SR-ERO hop count: 3
+        Hop 1 (Strict):
+          NAI: IPv6 Node ID, Node address: fcbb:bb03:1003::
+          SID type: Micro SRv6 SID, Value: fcbb:bb03:1003::
+          SSTLV: BL: 32, NL: 16, FL: 0, AL: 80
+          Endpoint Behavior: End with NEXT-CSID, PSP & USD
+        Hop 2 (Strict):
+          NAI: IPv6 Node ID, Node address: fcbb:bb03:1004::
+          SID type: Micro SRv6 SID, Value: fcbb:bb03:1004::
+          SSTLV: BL: 32, NL: 16, FL: 0, AL: 80
+          Endpoint Behavior: End with NEXT-CSID, PSP & USD
+        Hop 3 (Strict):
+          NAI: IPv6 Node ID, Node address: fcbb:bb03:1001::
+          SID type: Micro SRv6 SID, Value: fcbb:bb03:1001::
+          SSTLV: BL: 32, NL: 16, FL: 0, AL: 80
+          Endpoint Behavior: End with NEXT-CSID, PSP & USD
+
+
+Total displayed LSPs: 1 (Up: 1, Down: 0, Initializing: 0)
+
+admin@pe02> traceroute fcbb:bb02:1001:: no-resolve
+traceroute6 to fcbb:bb02:1001:: (fcbb:bb02:1001::) from fd00:ffff::2, 64 hops max, 12 byte packets
+ 1  fd00:ffff::3  3.301 ms  2.101 ms  1.891 ms
+ 2  fd00:ffff::1  3.867 ms  2.917 ms  2.817 ms
+
+admin@pe02> traceroute fcbb:bb03:1001:: no-resolve
+traceroute6 to fcbb:bb03:1001:: (fcbb:bb03:1001::) from fd00:ffff::2, 64 hops max, 12 byte packets
+ 1  fd00:ffff::3  4.021 ms  2.656 ms  2.468 ms
+ 2  fd00:ffff::4  3.332 ms  2.358 ms  2.267 ms
+ 3  fd00:ffff::1  5.198 ms  4.017 ms  3.469 ms
+```
 
 ### Cleanup
 

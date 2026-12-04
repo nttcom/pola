@@ -80,8 +80,99 @@ On `pe02` (user `admin`, password `admin@123`):
 
 ```bash
 $ ssh clab-flex-algo-sr-mpls-pe02 -l admin
+
+admin@pe02> show spring-traffic-engineering lsp name pe02-algo129 detail
+E = Entropy-label Capability
+
+Name: pe02-algo129
+  Tunnel-source: Path computation element protocol(PCEP)
+  Tunnel Forward Type: SRMPLS
+  To: 10.255.0.1-129<c>
+  State: Up
+    Path Status: NA
+    Outgoing interface: NA
+    Delegation compute constraints info:
+      Actual-Bandwidth from PCUpdate: 0
+      Bandwidth-Requested from PCUpdate: 0
+      Setup-Priority: 0
+      Reservation-Priority: 0
+    Auto-translate status: Disabled Auto-translate result: N/A
+    BFD status: N/A BFD name: N/A
+    BFD remote-discriminator: N/A
+    Segment ID : 128
+    ERO Valid: true
+      SR-ERO hop count: 2
+        Hop 1 (Strict):
+          NAI: None
+          SID type: 20-bit label, Value: 18003
+        Hop 2 (Strict):
+          NAI: None
+          SID type: 20-bit label, Value: 18001
+
+
+Total displayed LSPs: 1 (Up: 1, Down: 0, Initializing: 0)
+
 admin@pe02> show spring-traffic-engineering lsp name pe02-algo130 detail
+E = Entropy-label Capability
+
+Name: pe02-algo130
+  Tunnel-source: Path computation element protocol(PCEP)
+  Tunnel Forward Type: SRMPLS
+  To: 10.255.0.1-130<c>
+  State: Up
+    Path Status: NA
+    Outgoing interface: NA
+    Delegation compute constraints info:
+      Actual-Bandwidth from PCUpdate: 0
+      Bandwidth-Requested from PCUpdate: 0
+      Setup-Priority: 0
+      Reservation-Priority: 0
+    Auto-translate status: Disabled Auto-translate result: N/A
+    BFD status: N/A BFD name: N/A
+    BFD remote-discriminator: N/A
+    Segment ID : 128
+    ERO Valid: true
+      SR-ERO hop count: 3
+        Hop 1 (Strict):
+          NAI: None
+          SID type: 20-bit label, Value: 19003
+        Hop 2 (Strict):
+          NAI: None
+          SID type: 20-bit label, Value: 19004
+        Hop 3 (Strict):
+          NAI: None
+          SID type: 20-bit label, Value: 19001
+
+
+Total displayed LSPs: 1 (Up: 1, Down: 0, Initializing: 0)
+
+admin@pe02> traceroute mpls segment-routing spring-te source-routing-path pe02-algo129
+  Probe options: retries 3, exp 7
+
+  ttl    Label  Protocol    Address          Previous Hop     Probe Status
+    1    18001  Static      10.0.3.1         (null)           Success
+  FEC-Stack-Sent: SPRING-TE
+  ttl    Label  Protocol    Address          Previous Hop     Probe Status
+    2        3  Unknown     10.0.1.1         10.0.3.1         Egress
+  FEC-Stack-Sent: SPRING-TE
+
 admin@pe02> traceroute mpls segment-routing spring-te source-routing-path pe02-algo130
+  Probe options: retries 3, exp 7
+
+  ttl    Label  Protocol    Address          Previous Hop     Probe Status
+    1    19004  Static      10.0.3.1         (null)           Success
+  FEC-Stack-Sent: SPRING-TE
+  ttl    Label  Protocol    Address          Previous Hop     Probe Status
+    1        3  Unknown     10.0.5.2         10.0.3.1         Success
+  FEC-Stack-Sent: SPRING-TE
+  ttl    Label  Protocol    Address          Previous Hop     Probe Status
+    2        3  Unknown     10.0.2.1         10.0.5.2         Non-compliant
+  FEC-Stack-Sent: SPRING-TE
+  ttl    Label  Protocol    Address          Previous Hop     Probe Status
+    3                       10.0.2.1         10.0.2.1         Egress
+  FEC-Stack-Sent: SPRING-TE
+
+  Path 1 via ge-0/0/0.0 destination 127.0.0.64
 ```
 
 ### Cleanup
