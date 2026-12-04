@@ -1840,13 +1840,8 @@ func (ss *Session) recomputePending() {
 func (ss *Session) handleSRPolicyWithPLSPID(sr *pcep.StateReport) error {
 	ss.logger.Debug("Received SR Policy", logger.Uint32("plspID", sr.LSPObject.PlspID))
 
-	// An early PCRpt for a PCInitiate-created LSP must not trigger path
-	// recomputation: the pending intent is attached only by the solicited
-	// response, and recomputation would replace the requested path with one
-	// for the default plane.
-	//
-	// The early report has no SRP-ID, so the symbolic name is used for matching.
-	// If the solicited response never arrives, the intent remains until swept.
+	// Ignore early PCRpt recomputation to preserve the requested path.
+	// Match by symbolic name because the report has no SRP-ID.
 	if !sr.LSPObject.RFlag && ss.initiationPending(sr.LSPObject.Name) {
 		ss.logger.Debug("Report precedes the response to PCInitiate, not recomputing",
 			logger.Uint32("plspID", sr.LSPObject.PlspID), logger.String("name", sr.LSPObject.Name))
