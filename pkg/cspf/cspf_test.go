@@ -24,9 +24,9 @@ const (
 )
 
 var (
-	scopeV4SRMPLS = cspf.PathScope{Plane: table.Plane{Family: table.AFIPv4, DataPlane: table.DPSRMPLS}}
-	scopeV6SRMPLS = cspf.PathScope{Plane: table.Plane{Family: table.AFIPv6, DataPlane: table.DPSRMPLS}}
-	scopeV6SRv6   = cspf.PathScope{Plane: table.Plane{Family: table.AFIPv6, DataPlane: table.DPSRv6}}
+	scopeV4SRMPLS = table.Plane{Family: table.AFIPv4, DataPlane: table.DPSRMPLS}
+	scopeV6SRMPLS = table.Plane{Family: table.AFIPv6, DataPlane: table.DPSRMPLS}
+	scopeV6SRv6   = table.Plane{Family: table.AFIPv6, DataPlane: table.DPSRv6}
 )
 
 var (
@@ -41,7 +41,7 @@ func srMPLSNode(routerID string, sidIndex uint32) *table.LsNode {
 		RouterID:  routerID,
 		SrgbBegin: 16000,
 		Prefixes: []*table.LsPrefix{
-			{Prefix: netip.MustParsePrefix("192.0.2.1/32"), SidIndex: sidIndex, HasSidIndex: true},
+			{Prefix: netip.MustParsePrefix("192.0.2.1/32"), SIDs: []table.PrefixSID{{Index: sidIndex}}},
 		},
 	}
 }
@@ -51,7 +51,7 @@ func srMPLSNodeV6(routerID string, sidIndex uint32) *table.LsNode {
 		RouterID:  routerID,
 		SrgbBegin: 16000,
 		Prefixes: []*table.LsPrefix{
-			{Prefix: netip.MustParsePrefix("2001:db8::1/128"), SidIndex: sidIndex, HasSidIndex: true},
+			{Prefix: netip.MustParsePrefix("2001:db8::1/128"), SIDs: []table.PrefixSID{{Index: sidIndex}}},
 		},
 	}
 }
@@ -61,8 +61,8 @@ func dualStackNode(routerID string, v4SidIndex, v6SidIndex uint32, srv6Sid strin
 		RouterID:  routerID,
 		SrgbBegin: 16000,
 		Prefixes: []*table.LsPrefix{
-			{Prefix: netip.MustParsePrefix("192.0.2.1/32"), SidIndex: v4SidIndex, HasSidIndex: true},
-			{Prefix: netip.MustParsePrefix("2001:db8::1/128"), SidIndex: v6SidIndex, HasSidIndex: true},
+			{Prefix: netip.MustParsePrefix("192.0.2.1/32"), SIDs: []table.PrefixSID{{Index: v4SidIndex}}},
+			{Prefix: netip.MustParsePrefix("2001:db8::1/128"), SIDs: []table.PrefixSID{{Index: v6SidIndex}}},
 		},
 		SRv6SIDs: []*table.LsSrv6SID{
 			{
@@ -155,7 +155,7 @@ func TestCSPF_PathSelection(t *testing.T) {
 		buildTED func() *table.LsTED
 		src, dst string
 		metric   table.MetricType
-		scope    cspf.PathScope
+		scope    table.Plane
 		want     []table.Segment
 	}{
 		{
@@ -396,7 +396,7 @@ func TestCSPF_PathSelection(t *testing.T) {
 			t.Parallel()
 
 			ted := tt.buildTED()
-			got, err := cspf.CSPF(tt.src, tt.dst, tt.metric, tt.scope, ted)
+			got, err := cspf.Compute(ted, cspf.Request{Src: tt.src, Dst: tt.dst, Plane: tt.scope, Metric: tt.metric})
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
 		})
@@ -411,7 +411,7 @@ func TestCSPF_PlaneScopingUnreachable(t *testing.T) {
 	connectV4(a, b, 1)
 	ted := buildTED(a, b)
 
-	got, err := cspf.CSPF("A", "B", table.IGPMetric, scopeV6SRMPLS, ted)
+	got, err := cspf.Compute(ted, cspf.Request{Src: "A", Dst: "B", Plane: scopeV6SRMPLS, Metric: table.IGPMetric})
 	assert.Nil(t, got)
 	require.Error(t, err)
 
@@ -436,7 +436,7 @@ func TestCSPF_EndpointFamilyIndependentOfUnderlay(t *testing.T) {
 		t.Parallel()
 
 		b, ted := dualStackLinked()
-		segs, err := cspf.CSPF("A", "B", table.IGPMetric, scopeV6SRMPLS, ted)
+		segs, err := cspf.Compute(ted, cspf.Request{Src: "A", Dst: "B", Plane: scopeV6SRMPLS, Metric: table.IGPMetric})
 		require.NoError(t, err)
 		assert.Equal(t, []table.Segment{mplsSeg(11)}, segs)
 
@@ -449,7 +449,7 @@ func TestCSPF_EndpointFamilyIndependentOfUnderlay(t *testing.T) {
 		t.Parallel()
 
 		b, ted := dualStackLinked()
-		segs, err := cspf.CSPF("A", "B", table.IGPMetric, scopeV4SRMPLS, ted)
+		segs, err := cspf.Compute(ted, cspf.Request{Src: "A", Dst: "B", Plane: scopeV4SRMPLS, Metric: table.IGPMetric})
 		require.NoError(t, err)
 		assert.Equal(t, []table.Segment{mplsSeg(1)}, segs)
 
@@ -472,21 +472,21 @@ func TestCSPF_MetricValidation(t *testing.T) {
 	t.Run("an unrecognized metric type is rejected", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := cspf.CSPF("A", "B", table.MetricType(99), scopeV4SRMPLS, linked())
+		_, err := cspf.Compute(linked(), cspf.Request{Src: "A", Dst: "B", Plane: scopeV4SRMPLS, Metric: table.MetricType(99)})
 		assert.EqualError(t, err, "unsupported metric type 99")
 	})
 
 	t.Run("the unspecified metric is rejected", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := cspf.CSPF("A", "B", table.UnspecifiedMetric, scopeV4SRMPLS, linked())
+		_, err := cspf.Compute(linked(), cspf.Request{Src: "A", Dst: "B", Plane: scopeV4SRMPLS, Metric: table.UnspecifiedMetric})
 		assert.EqualError(t, err, "metric type must be specified for path computation")
 	})
 
 	t.Run("an unrecognized metric is rejected even when source equals destination", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := cspf.CSPF("A", "A", table.MetricType(99), scopeV4SRMPLS, linked())
+		_, err := cspf.Compute(linked(), cspf.Request{Src: "A", Dst: "A", Plane: scopeV4SRMPLS, Metric: table.MetricType(99)})
 		assert.EqualError(t, err, "unsupported metric type 99")
 	})
 
@@ -494,14 +494,14 @@ func TestCSPF_MetricValidation(t *testing.T) {
 		t.Parallel()
 
 		waypoints := []table.Waypoint{{RouterID: testGhostRouterID}}
-		_, err := cspf.WithLooseSourceRouting("A", "B", waypoints, table.MetricType(99), scopeV4SRMPLS, linked())
+		_, err := cspf.Compute(linked(), cspf.Request{Src: "A", Dst: "B", Waypoints: waypoints, Plane: scopeV4SRMPLS, Metric: table.MetricType(99)})
 		assert.EqualError(t, err, "unsupported metric type 99")
 	})
 
 	t.Run("a nil TED is reported before the metric", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := cspf.CSPF("A", "B", table.MetricType(99), scopeV4SRMPLS, nil)
+		_, err := cspf.Compute(nil, cspf.Request{Src: "A", Dst: "B", Plane: scopeV4SRMPLS, Metric: table.MetricType(99)})
 		assert.EqualError(t, err, "ted is nil")
 	})
 }
@@ -519,9 +519,9 @@ func TestCSPF_ScopeValidation(t *testing.T) {
 	t.Run("an unspecified plane is rejected by CSPF", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := cspf.CSPF("A", "B", table.IGPMetric, cspf.PathScope{}, linked())
+		_, err := cspf.Compute(linked(), cspf.Request{Src: "A", Dst: "B", Plane: table.Plane{}, Metric: table.IGPMetric})
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "invalid scope")
+		assert.Contains(t, err.Error(), "invalid plane")
 
 		var invalidInput *cspf.InvalidInputError
 		require.ErrorAs(t, err, &invalidInput)
@@ -530,18 +530,18 @@ func TestCSPF_ScopeValidation(t *testing.T) {
 	t.Run("an unspecified plane is rejected by WithLooseSourceRouting", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := cspf.WithLooseSourceRouting("A", "B", nil, table.IGPMetric, cspf.PathScope{}, linked())
+		_, err := cspf.Compute(linked(), cspf.Request{Src: "A", Dst: "B", Plane: table.Plane{}, Metric: table.IGPMetric})
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "invalid scope")
+		assert.Contains(t, err.Error(), "invalid plane")
 	})
 
 	t.Run("SRv6 over IPv4 is rejected", func(t *testing.T) {
 		t.Parallel()
 
-		invalidScope := cspf.PathScope{Plane: table.Plane{Family: table.AFIPv4, DataPlane: table.DPSRv6}}
-		_, err := cspf.CSPF("A", "B", table.IGPMetric, invalidScope, linked())
+		invalidScope := table.Plane{Family: table.AFIPv4, DataPlane: table.DPSRv6}
+		_, err := cspf.Compute(linked(), cspf.Request{Src: "A", Dst: "B", Plane: invalidScope, Metric: table.IGPMetric})
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "invalid scope")
+		assert.Contains(t, err.Error(), "invalid plane")
 	})
 }
 
@@ -560,34 +560,49 @@ func TestCSPF_InvalidInputClassification(t *testing.T) {
 		run         func() error
 		wantInvalid bool
 	}{
-		{"unknown source router is caller input", func() error { _, err := cspf.CSPF("Z", "B", table.IGPMetric, scopeV4SRMPLS, linear()); return err }, true},
-		{"unknown destination router is caller input", func() error { _, err := cspf.CSPF("A", "Z", table.IGPMetric, scopeV4SRMPLS, linear()); return err }, true},
+		{"unknown source router is caller input", func() error {
+			_, err := cspf.Compute(linear(), cspf.Request{Src: "Z", Dst: "B", Plane: scopeV4SRMPLS, Metric: table.IGPMetric})
+			return err
+		}, true},
+		{"unknown destination router is caller input", func() error {
+			_, err := cspf.Compute(linear(), cspf.Request{Src: "A", Dst: "Z", Plane: scopeV4SRMPLS, Metric: table.IGPMetric})
+			return err
+		}, true},
 		{"unknown waypoint is caller input", func() error {
-			_, err := cspf.WithLooseSourceRouting("A", "B", []table.Waypoint{{RouterID: "Z"}}, table.IGPMetric, scopeV4SRMPLS, linear())
+			_, err := cspf.Compute(linear(), cspf.Request{Src: "A", Dst: "B", Waypoints: []table.Waypoint{{RouterID: "Z"}}, Plane: scopeV4SRMPLS, Metric: table.IGPMetric})
 			return err
 		}, true},
 		{"malformed explicit waypoint SID is caller input", func() error {
-			_, err := cspf.WithLooseSourceRouting("A", "B", []table.Waypoint{{RouterID: "B", SID: testInvalidSID}}, table.IGPMetric, scopeV4SRMPLS, linear())
+			_, err := cspf.Compute(linear(), cspf.Request{Src: "A", Dst: "B", Waypoints: []table.Waypoint{{RouterID: "B", SID: testInvalidSID}}, Plane: scopeV4SRMPLS, Metric: table.IGPMetric})
 			return err
 		}, true},
 		{"unusable metric is caller input", func() error {
-			_, err := cspf.CSPF("A", "B", table.UnspecifiedMetric, scopeV4SRMPLS, linear())
+			_, err := cspf.Compute(linear(), cspf.Request{Src: "A", Dst: "B", Plane: scopeV4SRMPLS, Metric: table.UnspecifiedMetric})
 			return err
 		}, true},
-		{"an invalid scope is caller input", func() error { _, err := cspf.CSPF("A", "B", table.IGPMetric, cspf.PathScope{}, linear()); return err }, true},
+		{"an invalid scope is caller input", func() error {
+			_, err := cspf.Compute(linear(), cspf.Request{Src: "A", Dst: "B", Plane: table.Plane{}, Metric: table.IGPMetric})
+			return err
+		}, true},
 		{"an unreachable destination is not caller input", func() error {
-			_, err := cspf.CSPF("A", "B", table.IGPMetric, scopeV4SRMPLS, buildTED(srMPLSNode("A", 0), srMPLSNode("B", 1)))
+			_, err := cspf.Compute(buildTED(srMPLSNode("A", 0), srMPLSNode("B", 1)), cspf.Request{Src: "A", Dst: "B", Plane: scopeV4SRMPLS, Metric: table.IGPMetric})
 			return err
 		}, false},
-		{"a metric absent from a traversed link is not caller input", func() error { _, err := cspf.CSPF("A", "B", table.TEMetric, scopeV4SRMPLS, linear()); return err }, false},
+		{"a metric absent from a traversed link is not caller input", func() error {
+			_, err := cspf.Compute(linear(), cspf.Request{Src: "A", Dst: "B", Plane: scopeV4SRMPLS, Metric: table.TEMetric})
+			return err
+		}, false},
 		{"a node without a Node SID is not caller input", func() error {
 			a, b := nodeWithoutSID("A"), srMPLSNode("B", 0)
 			connect(a, b)
-			_, err := cspf.CSPF("A", "B", table.IGPMetric, scopeV4SRMPLS, buildTED(a, b))
+			_, err := cspf.Compute(buildTED(a, b), cspf.Request{Src: "A", Dst: "B", Plane: scopeV4SRMPLS, Metric: table.IGPMetric})
 
 			return err
 		}, false},
-		{"a nil TED is not classified as caller input", func() error { _, err := cspf.CSPF("A", "B", table.IGPMetric, scopeV4SRMPLS, nil); return err }, false},
+		{"a nil TED is not classified as caller input", func() error {
+			_, err := cspf.Compute(nil, cspf.Request{Src: "A", Dst: "B", Plane: scopeV4SRMPLS, Metric: table.IGPMetric})
+			return err
+		}, false},
 	}
 
 	for _, tt := range tests {
@@ -606,10 +621,10 @@ func TestCSPF_InvalidInputClassification(t *testing.T) {
 func TestCSPF_NilTED(t *testing.T) {
 	t.Parallel()
 
-	_, err := cspf.CSPF("A", "B", table.IGPMetric, scopeV4SRMPLS, nil)
+	_, err := cspf.Compute(nil, cspf.Request{Src: "A", Dst: "B", Plane: scopeV4SRMPLS, Metric: table.IGPMetric})
 	require.EqualError(t, err, "ted is nil")
 
-	_, err = cspf.WithLooseSourceRouting("A", "B", nil, table.IGPMetric, scopeV4SRMPLS, nil)
+	_, err = cspf.Compute(nil, cspf.Request{Src: "A", Dst: "B", Plane: scopeV4SRMPLS, Metric: table.IGPMetric})
 	assert.EqualError(t, err, "ted is nil")
 }
 
@@ -650,7 +665,7 @@ func TestWithLooseSourceRouting(t *testing.T) {
 	t.Run("no waypoints behaves like a direct CSPF call", func(t *testing.T) {
 		t.Parallel()
 
-		got, err := cspf.WithLooseSourceRouting("S", "D", nil, table.IGPMetric, scopeV4SRMPLS, linearChain())
+		got, err := cspf.Compute(linearChain(), cspf.Request{Src: "S", Dst: "D", Plane: scopeV4SRMPLS, Metric: table.IGPMetric})
 		require.NoError(t, err)
 		assert.Equal(t, fullChainSegs, got)
 	})
@@ -659,7 +674,7 @@ func TestWithLooseSourceRouting(t *testing.T) {
 		t.Parallel()
 
 		waypoints := []table.Waypoint{{RouterID: "W1"}}
-		got, err := cspf.WithLooseSourceRouting("S", "D", waypoints, table.IGPMetric, scopeV4SRMPLS, linearChain())
+		got, err := cspf.Compute(linearChain(), cspf.Request{Src: "S", Dst: "D", Waypoints: waypoints, Plane: scopeV4SRMPLS, Metric: table.IGPMetric})
 		require.NoError(t, err)
 		assert.Equal(t, fullChainSegs, got)
 	})
@@ -668,7 +683,7 @@ func TestWithLooseSourceRouting(t *testing.T) {
 		t.Parallel()
 
 		waypoints := []table.Waypoint{{RouterID: "W1"}, {RouterID: "W2"}}
-		got, err := cspf.WithLooseSourceRouting("S", "D", waypoints, table.IGPMetric, scopeV4SRMPLS, linearChain())
+		got, err := cspf.Compute(linearChain(), cspf.Request{Src: "S", Dst: "D", Waypoints: waypoints, Plane: scopeV4SRMPLS, Metric: table.IGPMetric})
 		require.NoError(t, err)
 		assert.Equal(t, fullChainSegs, got)
 	})
@@ -682,7 +697,7 @@ func TestWithLooseSourceRouting(t *testing.T) {
 		ted := buildTED(s2, w, d2)
 
 		waypoints := []table.Waypoint{{RouterID: "W", SID: "2001:db8::2ff"}}
-		got, err := cspf.WithLooseSourceRouting("S2", "D2", waypoints, table.IGPMetric, scopeV6SRv6, ted)
+		got, err := cspf.Compute(ted, cspf.Request{Src: "S2", Dst: "D2", Waypoints: waypoints, Plane: scopeV6SRv6, Metric: table.IGPMetric})
 		require.NoError(t, err)
 
 		want := []table.Segment{
@@ -707,7 +722,7 @@ func TestWithLooseSourceRouting(t *testing.T) {
 		ted := buildTED(s5, w5, d5)
 
 		waypoints := []table.Waypoint{{RouterID: "W5", SID: "20000"}}
-		got, err := cspf.WithLooseSourceRouting("S5", "D5", waypoints, table.IGPMetric, scopeV4SRMPLS, ted)
+		got, err := cspf.Compute(ted, cspf.Request{Src: "S5", Dst: "D5", Waypoints: waypoints, Plane: scopeV4SRMPLS, Metric: table.IGPMetric})
 		require.NoError(t, err)
 
 		want := []table.Segment{
@@ -722,7 +737,7 @@ func TestWithLooseSourceRouting(t *testing.T) {
 		t.Parallel()
 
 		ted := buildTED(srMPLSNode("S3", 0))
-		got, err := cspf.WithLooseSourceRouting("S3", "D3", nil, table.IGPMetric, scopeV4SRMPLS, ted)
+		got, err := cspf.Compute(ted, cspf.Request{Src: "S3", Dst: "D3", Plane: scopeV4SRMPLS, Metric: table.IGPMetric})
 		assert.Nil(t, got)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "CSPF failed between S3 and D3")
@@ -737,7 +752,7 @@ func TestWithLooseSourceRouting(t *testing.T) {
 		ted := buildTED(s4)
 
 		waypoints := []table.Waypoint{{RouterID: testGhostRouterID}}
-		got, err := cspf.WithLooseSourceRouting("S4", testGhostRouterID, waypoints, table.IGPMetric, scopeV4SRMPLS, ted)
+		got, err := cspf.Compute(ted, cspf.Request{Src: "S4", Dst: testGhostRouterID, Waypoints: waypoints, Plane: scopeV4SRMPLS, Metric: table.IGPMetric})
 		assert.Nil(t, got)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "waypoint router GHOST not found in TED")
@@ -747,7 +762,7 @@ func TestWithLooseSourceRouting(t *testing.T) {
 		t.Parallel()
 
 		waypoints := []table.Waypoint{{RouterID: testGhostRouterID}}
-		got, err := cspf.WithLooseSourceRouting("S", "D", waypoints, table.IGPMetric, scopeV4SRMPLS, linearChain())
+		got, err := cspf.Compute(linearChain(), cspf.Request{Src: "S", Dst: "D", Waypoints: waypoints, Plane: scopeV4SRMPLS, Metric: table.IGPMetric})
 		assert.Nil(t, got)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "waypoint router GHOST not found in TED")
@@ -757,7 +772,7 @@ func TestWithLooseSourceRouting(t *testing.T) {
 		t.Parallel()
 
 		waypoints := []table.Waypoint{{RouterID: "W1", SID: testInvalidSID}}
-		got, err := cspf.WithLooseSourceRouting("S", "D", waypoints, table.IGPMetric, scopeV4SRMPLS, linearChain())
+		got, err := cspf.Compute(linearChain(), cspf.Request{Src: "S", Dst: "D", Waypoints: waypoints, Plane: scopeV4SRMPLS, Metric: table.IGPMetric})
 		assert.Nil(t, got)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "failed to build segment for waypoint W1")
@@ -777,7 +792,7 @@ func TestWithLooseSourceRouting_PlaneScoping(t *testing.T) {
 	ted := buildTED(a, b, w)
 
 	waypoints := []table.Waypoint{{RouterID: "W"}}
-	got, err := cspf.WithLooseSourceRouting("A", "B", waypoints, table.IGPMetric, scopeV6SRv6, ted)
+	got, err := cspf.Compute(ted, cspf.Request{Src: "A", Dst: "B", Waypoints: waypoints, Plane: scopeV6SRv6, Metric: table.IGPMetric})
 	require.NoError(t, err)
 
 	want := []table.Segment{
@@ -785,4 +800,538 @@ func TestWithLooseSourceRouting_PlaneScoping(t *testing.T) {
 		srv6DefaultSeg("2001:db8::b"),
 	}
 	assert.Equal(t, want, got)
+}
+
+func flexAlgoFAD(metricType uint8) *table.FlexAlgoDefinition {
+	return &table.FlexAlgoDefinition{Algorithm: flexAlgo128, MetricType: metricType, MetricTypeKnown: true, Priority: 100}
+}
+
+// flexAlgoSRMPLSNode advertises algorithm 0 and Flex-Algo Prefix-SIDs.
+func flexAlgoSRMPLSNode(routerID string, algo0Index, flexIndex uint32, fad *table.FlexAlgoDefinition) *table.LsNode {
+	node := &table.LsNode{
+		RouterID:     routerID,
+		SrgbBegin:    16000,
+		SRAlgorithms: []table.Algorithm{table.AlgorithmSPF, flexAlgo128},
+		Prefixes: []*table.LsPrefix{
+			{Prefix: netip.MustParsePrefix("192.0.2.1/32"), SIDs: []table.PrefixSID{
+				{Algorithm: table.AlgorithmSPF, Index: algo0Index},
+				{Algorithm: flexAlgo128, Index: flexIndex},
+			}},
+		},
+	}
+	if fad != nil {
+		node.FlexAlgoDefs = map[table.Algorithm]*table.FlexAlgoDefinition{flexAlgo128: fad}
+	}
+
+	return node
+}
+
+func nonParticipatingSRMPLSNode(routerID string, sidIndex uint32) *table.LsNode {
+	return srMPLSNode(routerID, sidIndex)
+}
+
+const flexAlgo128 = table.Algorithm(128)
+
+func TestCompute_FlexAlgo(t *testing.T) {
+	t.Parallel()
+
+	planeFlexAlgo := table.Plane{Family: table.AFIPv4, DataPlane: table.DPSRMPLS, Algorithm: flexAlgo128}
+
+	t.Run("FAD not found is a topology limitation", func(t *testing.T) {
+		t.Parallel()
+
+		a := flexAlgoSRMPLSNode("A", 0, 10, nil)
+		b := flexAlgoSRMPLSNode("B", 1, 11, nil)
+		connectV4(a, b, 1)
+		ted := buildTED(a, b)
+
+		_, err := cspf.Compute(ted, cspf.Request{Src: "A", Dst: "B", Plane: planeFlexAlgo})
+		require.Error(t, err)
+
+		var topoErr *cspf.TopologyLimitationError
+		require.ErrorAs(t, err, &topoErr)
+		assert.Equal(t, "FLEX_ALGO_DEFINITION_NOT_FOUND", topoErr.Reason)
+	})
+
+	t.Run("an unsupported FAD calculation type is a topology limitation", func(t *testing.T) {
+		t.Parallel()
+
+		fad := &table.FlexAlgoDefinition{Algorithm: flexAlgo128, CalcType: 1, MetricTypeKnown: true, Priority: 100}
+		a := flexAlgoSRMPLSNode("A", 0, 10, fad)
+		b := flexAlgoSRMPLSNode("B", 1, 11, fad)
+		connectV4(a, b, 1)
+		ted := buildTED(a, b)
+
+		_, err := cspf.Compute(ted, cspf.Request{Src: "A", Dst: "B", Plane: planeFlexAlgo})
+		require.Error(t, err)
+
+		var topoErr *cspf.TopologyLimitationError
+		require.ErrorAs(t, err, &topoErr)
+		assert.Equal(t, "FLEX_ALGO_UNSUPPORTED", topoErr.Reason)
+	})
+
+	t.Run("a participating destination without a Node SID for the algorithm is a topology limitation", func(t *testing.T) {
+		t.Parallel()
+
+		fad := flexAlgoFAD(0)
+		a := flexAlgoSRMPLSNode("A", 0, 10, fad)
+		b := &table.LsNode{
+			RouterID:     "B",
+			SrgbBegin:    16000,
+			SRAlgorithms: []table.Algorithm{flexAlgo128},
+			Prefixes: []*table.LsPrefix{
+				{Prefix: netip.MustParsePrefix("192.0.2.2/32"), SIDs: []table.PrefixSID{{Algorithm: table.AlgorithmSPF, Index: 1}}},
+			},
+			FlexAlgoDefs: map[table.Algorithm]*table.FlexAlgoDefinition{flexAlgo128: fad},
+		}
+		connectV4(a, b, 1)
+		ted := buildTED(a, b)
+
+		_, err := cspf.Compute(ted, cspf.Request{Src: "A", Dst: "B", Plane: planeFlexAlgo})
+		require.Error(t, err)
+
+		var topoErr *cspf.TopologyLimitationError
+		require.ErrorAs(t, err, &topoErr)
+		assert.Equal(t, "TED_DATA_INCOMPLETE", topoErr.Reason, "B participates in the algorithm but advertises no Prefix-SID for it")
+	})
+
+	t.Run("specifying a metric together with a Flex-Algo is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		fad := flexAlgoFAD(0)
+		a := flexAlgoSRMPLSNode("A", 0, 10, fad)
+		b := flexAlgoSRMPLSNode("B", 1, 11, fad)
+		connectV4(a, b, 1)
+		ted := buildTED(a, b)
+
+		_, err := cspf.Compute(ted, cspf.Request{Src: "A", Dst: "B", Plane: planeFlexAlgo, Metric: table.IGPMetric})
+		require.Error(t, err)
+
+		var invalidInput *cspf.InvalidInputError
+		require.ErrorAs(t, err, &invalidInput)
+	})
+
+	t.Run("FAD Metric-Type 1 uses the minimum link delay", func(t *testing.T) {
+		t.Parallel()
+
+		fad := flexAlgoFAD(1)
+		a := flexAlgoSRMPLSNode("A", 0, 10, fad)
+		b := flexAlgoSRMPLSNode("B", 1, 11, fad)
+		c := flexAlgoSRMPLSNode("C", 2, 12, nil)
+		a.Links = append(a.Links,
+			&table.LsLink{
+				Local: table.LinkEndpoint{Node: a, IPv4: testLinkLocalIPv4}, Remote: table.LinkEndpoint{Node: b, IPv4: testLinkRemoteIPv4},
+				Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 1)}, ASLA: flexASLA(table.LinkAttributes{MinDelay: new(uint32(100))}),
+			},
+			&table.LsLink{
+				Local: table.LinkEndpoint{Node: a, IPv4: testLinkLocalIPv4}, Remote: table.LinkEndpoint{Node: c, IPv4: testLinkRemoteIPv4},
+				Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 100)}, ASLA: flexASLA(table.LinkAttributes{MinDelay: new(uint32(1))}),
+			},
+		)
+		c.Links = append(c.Links, &table.LsLink{
+			Local: table.LinkEndpoint{Node: c, IPv4: testLinkLocalIPv4}, Remote: table.LinkEndpoint{Node: b, IPv4: testLinkRemoteIPv4},
+			Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 100)}, ASLA: flexASLA(table.LinkAttributes{MinDelay: new(uint32(1))}),
+		})
+		ted := buildTED(a, b, c)
+
+		got, err := cspf.Compute(ted, cspf.Request{Src: "A", Dst: "B", Plane: planeFlexAlgo})
+		require.NoError(t, err)
+		assert.Equal(t, []table.Segment{mplsSeg(12), mplsSeg(11)}, got, "min-delay metric must prefer the lower-delay detour via C")
+	})
+
+	t.Run("exclude-any affinity reroutes around a tagged link", func(t *testing.T) {
+		t.Parallel()
+
+		fad := &table.FlexAlgoDefinition{Algorithm: flexAlgo128, MetricTypeKnown: true, Priority: 100, ExcludeAny: table.Affinity{0b0001}}
+		a := flexAlgoSRMPLSNode("A", 0, 10, fad)
+		b := flexAlgoSRMPLSNode("B", 1, 11, fad)
+		c := flexAlgoSRMPLSNode("C", 2, 12, nil)
+
+		a.Links = append(a.Links,
+			&table.LsLink{
+				Local: table.LinkEndpoint{Node: a, IPv4: testLinkLocalIPv4}, Remote: table.LinkEndpoint{Node: b, IPv4: testLinkRemoteIPv4},
+				Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 1)}, ASLA: flexASLA(table.LinkAttributes{Affinity: table.Affinity{0b0001}}),
+			},
+			&table.LsLink{
+				Local: table.LinkEndpoint{Node: a, IPv4: testLinkLocalIPv4}, Remote: table.LinkEndpoint{Node: c, IPv4: testLinkRemoteIPv4},
+				Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 1)},
+			},
+		)
+		c.Links = append(c.Links, &table.LsLink{
+			Local: table.LinkEndpoint{Node: c, IPv4: testLinkLocalIPv4}, Remote: table.LinkEndpoint{Node: b, IPv4: testLinkRemoteIPv4},
+			Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 1)},
+		})
+		ted := buildTED(a, b, c)
+
+		got, err := cspf.Compute(ted, cspf.Request{Src: "A", Dst: "B", Plane: planeFlexAlgo})
+		require.NoError(t, err)
+		assert.Equal(t, []table.Segment{mplsSeg(12), mplsSeg(11)}, got, "the tagged direct link must be excluded")
+	})
+
+	t.Run("exclude-SRLG reroutes around a tagged link", func(t *testing.T) {
+		t.Parallel()
+
+		fad := &table.FlexAlgoDefinition{Algorithm: flexAlgo128, MetricTypeKnown: true, Priority: 100, ExcludeSRLG: []uint32{5}}
+		a := flexAlgoSRMPLSNode("A", 0, 10, fad)
+		b := flexAlgoSRMPLSNode("B", 1, 11, fad)
+		c := flexAlgoSRMPLSNode("C", 2, 12, nil)
+
+		a.Links = append(a.Links,
+			&table.LsLink{
+				Local: table.LinkEndpoint{Node: a, IPv4: testLinkLocalIPv4}, Remote: table.LinkEndpoint{Node: b, IPv4: testLinkRemoteIPv4},
+				Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 1)}, ASLA: flexASLA(table.LinkAttributes{SRLGs: []uint32{5}}),
+			},
+			&table.LsLink{
+				Local: table.LinkEndpoint{Node: a, IPv4: testLinkLocalIPv4}, Remote: table.LinkEndpoint{Node: c, IPv4: testLinkRemoteIPv4},
+				Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 1)},
+			},
+		)
+		c.Links = append(c.Links, &table.LsLink{
+			Local: table.LinkEndpoint{Node: c, IPv4: testLinkLocalIPv4}, Remote: table.LinkEndpoint{Node: b, IPv4: testLinkRemoteIPv4},
+			Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 1)},
+		})
+		ted := buildTED(a, b, c)
+
+		got, err := cspf.Compute(ted, cspf.Request{Src: "A", Dst: "B", Plane: planeFlexAlgo})
+		require.NoError(t, err)
+		assert.Equal(t, []table.Segment{mplsSeg(12), mplsSeg(11)}, got, "the SRLG-tagged direct link must be excluded")
+	})
+
+	t.Run("legacy top-level attributes do not constrain Flex-Algo", func(t *testing.T) {
+		t.Parallel()
+
+		fad := &table.FlexAlgoDefinition{Algorithm: flexAlgo128, MetricTypeKnown: true, Priority: 100, ExcludeAny: table.Affinity{0b0001}, ExcludeSRLG: []uint32{5}}
+		a := flexAlgoSRMPLSNode("A", 0, 10, fad)
+		b := flexAlgoSRMPLSNode("B", 1, 11, fad)
+		a.Links = append(a.Links, &table.LsLink{
+			Local: table.LinkEndpoint{Node: a, IPv4: testLinkLocalIPv4}, Remote: table.LinkEndpoint{Node: b, IPv4: testLinkRemoteIPv4},
+			Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 1)}, AdminGroup: 0b0001, SRLGs: []uint32{5},
+		})
+		ted := buildTED(a, b)
+
+		got, err := cspf.Compute(ted, cspf.Request{Src: "A", Dst: "B", Plane: planeFlexAlgo})
+		require.NoError(t, err)
+		assert.Equal(t, []table.Segment{mplsSeg(11)}, got)
+	})
+
+	t.Run("a link with a malformed ASLA is pruned", func(t *testing.T) {
+		t.Parallel()
+
+		fad := flexAlgoFAD(0)
+		a := flexAlgoSRMPLSNode("A", 0, 10, fad)
+		b := flexAlgoSRMPLSNode("B", 1, 11, fad)
+		a.Links = append(a.Links, &table.LsLink{
+			Local: table.LinkEndpoint{Node: a, IPv4: testLinkLocalIPv4}, Remote: table.LinkEndpoint{Node: b, IPv4: testLinkRemoteIPv4},
+			Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 1)}, ASLAMalformed: true,
+		})
+		ted := buildTED(a, b)
+
+		_, err := cspf.Compute(ted, cspf.Request{Src: "A", Dst: "B", Plane: planeFlexAlgo})
+		require.Error(t, err)
+	})
+
+	t.Run("a link missing the FAD metric is pruned and no path is a topology limitation", func(t *testing.T) {
+		t.Parallel()
+
+		for name, tc := range map[string]struct {
+			metricType uint8
+			attrs      table.LinkAttributes
+			metrics    []*table.Metric
+		}{
+			"min-delay":  {metricType: 1, metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 1), table.NewMetric(table.MinDelayMetric, 1)}},
+			"TE metric":  {metricType: 2, attrs: table.LinkAttributes{MinDelay: new(uint32(1))}, metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 1), table.NewMetric(table.TEMetric, 1)}},
+			"IGP metric": {metricType: 0, metrics: nil},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
+				fad := flexAlgoFAD(tc.metricType)
+				a := flexAlgoSRMPLSNode("A", 0, 10, fad)
+				b := flexAlgoSRMPLSNode("B", 1, 11, fad)
+				a.Links = append(a.Links, &table.LsLink{
+					Local: table.LinkEndpoint{Node: a, IPv4: testLinkLocalIPv4}, Remote: table.LinkEndpoint{Node: b, IPv4: testLinkRemoteIPv4},
+					Metrics: tc.metrics, ASLA: flexASLA(tc.attrs),
+				})
+				ted := buildTED(a, b)
+
+				_, err := cspf.Compute(ted, cspf.Request{Src: "A", Dst: "B", Plane: planeFlexAlgo})
+				require.Error(t, err)
+
+				var topoErr *cspf.TopologyLimitationError
+				require.ErrorAs(t, err, &topoErr)
+				assert.Equal(t, "DESTINATION_UNREACHABLE", topoErr.Reason)
+			})
+		}
+	})
+
+	t.Run("a link missing the FAD metric is pruned and an alternate path is used", func(t *testing.T) {
+		t.Parallel()
+
+		for name, tc := range map[string]struct {
+			metricType uint8
+			with       table.LinkAttributes
+		}{
+			"min-delay": {metricType: 1, with: table.LinkAttributes{MinDelay: new(uint32(50))}},
+			"TE metric": {metricType: 2, with: table.LinkAttributes{TEMetric: new(uint32(50))}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
+				fad := flexAlgoFAD(tc.metricType)
+				a := flexAlgoSRMPLSNode("A", 0, 10, fad)
+				b := flexAlgoSRMPLSNode("B", 1, 11, fad)
+				c := flexAlgoSRMPLSNode("C", 2, 12, fad)
+				// The direct link has no ASLA metric for the FAD's Metric-Type, so it
+				// is excluded despite having the lowest IGP metric.
+				a.Links = append(a.Links,
+					&table.LsLink{
+						Local: table.LinkEndpoint{Node: a, IPv4: testLinkLocalIPv4}, Remote: table.LinkEndpoint{Node: b, IPv4: testLinkRemoteIPv4},
+						Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 1)}, ASLA: flexASLA(table.LinkAttributes{}),
+					},
+					&table.LsLink{
+						Local: table.LinkEndpoint{Node: a, IPv4: testLinkLocalIPv4}, Remote: table.LinkEndpoint{Node: c, IPv4: testLinkRemoteIPv4},
+						Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 1)}, ASLA: flexASLA(tc.with),
+					},
+				)
+				c.Links = append(c.Links, &table.LsLink{
+					Local: table.LinkEndpoint{Node: c, IPv4: testLinkLocalIPv4}, Remote: table.LinkEndpoint{Node: b, IPv4: testLinkRemoteIPv4},
+					Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 1)}, ASLA: flexASLA(tc.with),
+				})
+				ted := buildTED(a, b, c)
+
+				got, err := cspf.Compute(ted, cspf.Request{Src: "A", Dst: "B", Plane: planeFlexAlgo})
+				require.NoError(t, err)
+				assert.Equal(t, []table.Segment{mplsSeg(12), mplsSeg(11)}, got)
+			})
+		}
+	})
+
+	t.Run("a non-participating transit node is silently pruned", func(t *testing.T) {
+		t.Parallel()
+
+		fad := flexAlgoFAD(0)
+		a := flexAlgoSRMPLSNode("A", 0, 10, fad)
+		b := flexAlgoSRMPLSNode("B", 1, 11, fad)
+		mid := nonParticipatingSRMPLSNode("MID", 2) // does not advertise algorithm 128
+		connectV4(a, mid, 1)
+		connectV4(mid, b, 1)
+		ted := buildTED(a, b, mid)
+
+		_, err := cspf.Compute(ted, cspf.Request{Src: "A", Dst: "B", Plane: planeFlexAlgo})
+		require.Error(t, err)
+
+		var topoErr *cspf.TopologyLimitationError
+		require.ErrorAs(t, err, &topoErr)
+		assert.Equal(t, "DESTINATION_UNREACHABLE", topoErr.Reason, "the only path runs through a pruned node")
+	})
+
+	t.Run("a participating transit node without a SID for the algorithm is pruned", func(t *testing.T) {
+		t.Parallel()
+
+		fad := flexAlgoFAD(0)
+		a := flexAlgoSRMPLSNode("A", 0, 10, fad)
+		b := flexAlgoSRMPLSNode("B", 1, 11, fad)
+		// MID advertises SR-Algorithm 128 but has no Prefix-SID for it.
+		mid := srMPLSNode("MID", 2)
+		mid.SRAlgorithms = []table.Algorithm{table.AlgorithmSPF, flexAlgo128}
+		alt := flexAlgoSRMPLSNode("ALT", 3, 13, fad)
+
+		t.Run("an alternate path is selected", func(t *testing.T) {
+			t.Parallel()
+
+			aa, bb, m, al := cloneNode(a), cloneNode(b), cloneNode(mid), cloneNode(alt)
+			connectV4(aa, m, 1)
+			connectV4(m, bb, 1)
+			connectV4(aa, al, 10)
+			connectV4(al, bb, 10)
+
+			got, err := cspf.Compute(buildTED(aa, bb, m, al), cspf.Request{Src: "A", Dst: "B", Plane: planeFlexAlgo})
+			require.NoError(t, err)
+			assert.Equal(t, []table.Segment{mplsSeg(13), mplsSeg(11)}, got, "the cheaper path through MID must be pruned")
+		})
+
+		t.Run("the destination is unreachable without one", func(t *testing.T) {
+			t.Parallel()
+
+			aa, bb, m := cloneNode(a), cloneNode(b), cloneNode(mid)
+			connectV4(aa, m, 1)
+			connectV4(m, bb, 1)
+
+			_, err := cspf.Compute(buildTED(aa, bb, m), cspf.Request{Src: "A", Dst: "B", Plane: planeFlexAlgo})
+
+			var topoErr *cspf.TopologyLimitationError
+			require.ErrorAs(t, err, &topoErr)
+			assert.Equal(t, "DESTINATION_UNREACHABLE", topoErr.Reason)
+		})
+	})
+
+	t.Run("a FAD with unsupported content is a topology limitation", func(t *testing.T) {
+		t.Parallel()
+
+		fad := flexAlgoFAD(0)
+		fad.Unsupported = []string{"unknown FAD sub-TLV 1999"}
+		a := flexAlgoSRMPLSNode("A", 0, 10, fad)
+		b := flexAlgoSRMPLSNode("B", 1, 11, fad)
+		connectV4(a, b, 1)
+
+		_, err := cspf.Compute(buildTED(a, b), cspf.Request{Src: "A", Dst: "B", Plane: planeFlexAlgo})
+
+		var topoErr *cspf.TopologyLimitationError
+		require.ErrorAs(t, err, &topoErr)
+		assert.Equal(t, "FLEX_ALGO_UNSUPPORTED", topoErr.Reason)
+		assert.Contains(t, err.Error(), "unknown FAD sub-TLV 1999")
+	})
+
+	t.Run("an unsupported winning FAD is rejected without falling back to a lower-priority FAD", func(t *testing.T) {
+		t.Parallel()
+
+		winner := flexAlgoFAD(0)
+		winner.Priority = 200
+		winner.Unsupported = []string{"2 FAD TLVs for the algorithm; the definition cannot be reconstructed from BGP-LS"}
+
+		fallback := flexAlgoFAD(0)
+		fallback.Priority = 100
+
+		a := flexAlgoSRMPLSNode("A", 0, 10, winner)
+		b := flexAlgoSRMPLSNode("B", 1, 11, fallback)
+		connectV4(a, b, 1)
+
+		_, err := cspf.Compute(buildTED(a, b), cspf.Request{Src: "A", Dst: "B", Plane: planeFlexAlgo})
+
+		var topoErr *cspf.TopologyLimitationError
+		require.ErrorAs(t, err, &topoErr)
+		assert.Equal(t, "FLEX_ALGO_UNSUPPORTED", topoErr.Reason)
+		assert.Contains(t, err.Error(), "2 FAD TLVs")
+	})
+
+	t.Run("a non-participating source is a topology limitation", func(t *testing.T) {
+		t.Parallel()
+
+		fad := flexAlgoFAD(0)
+		a := nonParticipatingSRMPLSNode("A", 0)
+		b := flexAlgoSRMPLSNode("B", 1, 11, fad)
+		connectV4(a, b, 1)
+		ted := buildTED(a, b)
+
+		_, err := cspf.Compute(ted, cspf.Request{Src: "A", Dst: "B", Plane: planeFlexAlgo})
+		require.Error(t, err)
+
+		var topoErr *cspf.TopologyLimitationError
+		require.ErrorAs(t, err, &topoErr)
+		assert.Equal(t, "FLEX_ALGO_NOT_PARTICIPATING", topoErr.Reason)
+	})
+
+	t.Run("a non-participating destination is a topology limitation", func(t *testing.T) {
+		t.Parallel()
+
+		fad := flexAlgoFAD(0)
+		a := flexAlgoSRMPLSNode("A", 0, 10, fad)
+		b := nonParticipatingSRMPLSNode("B", 1)
+		connectV4(a, b, 1)
+		ted := buildTED(a, b)
+
+		_, err := cspf.Compute(ted, cspf.Request{Src: "A", Dst: "B", Plane: planeFlexAlgo})
+		require.Error(t, err)
+
+		var topoErr *cspf.TopologyLimitationError
+		require.ErrorAs(t, err, &topoErr)
+		assert.Equal(t, "FLEX_ALGO_NOT_PARTICIPATING", topoErr.Reason)
+	})
+
+	t.Run("SR-MPLS resolves the algorithm-specific Prefix-SID label", func(t *testing.T) {
+		t.Parallel()
+
+		fad := flexAlgoFAD(0)
+		a := flexAlgoSRMPLSNode("A", 0, 10, fad)
+		b := flexAlgoSRMPLSNode("B", 1, 11, fad)
+		connectV4(a, b, 1)
+		ted := buildTED(a, b)
+
+		got, err := cspf.Compute(ted, cspf.Request{Src: "A", Dst: "B", Plane: planeFlexAlgo})
+		require.NoError(t, err)
+		assert.Equal(t, []table.Segment{mplsSeg(11)}, got)
+	})
+
+	t.Run("SRv6 resolves the algorithm-specific SID", func(t *testing.T) {
+		t.Parallel()
+
+		fad := flexAlgoFAD(0)
+		a := &table.LsNode{
+			RouterID:     "A",
+			SRAlgorithms: []table.Algorithm{flexAlgo128},
+			SRv6SIDs:     []*table.LsSrv6SID{{Sids: []string{"2001:db8::a"}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND, Algorithm: 128}, SIDStructure: &table.SIDStructure{LocalBlock: 32, LocalNode: 16, LocalFunc: 16}}},
+			FlexAlgoDefs: map[table.Algorithm]*table.FlexAlgoDefinition{flexAlgo128: fad},
+		}
+		b := &table.LsNode{
+			RouterID:     "B",
+			SRAlgorithms: []table.Algorithm{flexAlgo128},
+			SRv6SIDs:     []*table.LsSrv6SID{{Sids: []string{"2001:db8::b"}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND, Algorithm: 128}, SIDStructure: &table.SIDStructure{LocalBlock: 32, LocalNode: 16, LocalFunc: 16}}},
+			FlexAlgoDefs: map[table.Algorithm]*table.FlexAlgoDefinition{flexAlgo128: fad},
+		}
+		connectV6(a, b, 1)
+		ted := buildTED(a, b)
+
+		plane := table.Plane{Family: table.AFIPv6, DataPlane: table.DPSRv6, Algorithm: flexAlgo128}
+		got, err := cspf.Compute(ted, cspf.Request{Src: "A", Dst: "B", Plane: plane})
+		require.NoError(t, err)
+		assert.Equal(t, []table.Segment{srv6DefaultSeg("2001:db8::b")}, got)
+	})
+
+	t.Run("SRv6 node with a SID for the algorithm but no SR-Algorithm TLV is pruned", func(t *testing.T) {
+		t.Parallel()
+
+		fad := flexAlgoFAD(0)
+		srv6Node := func(id, sid string, algos []table.Algorithm) *table.LsNode {
+			return &table.LsNode{
+				RouterID:     id,
+				SRAlgorithms: algos,
+				SRv6SIDs:     []*table.LsSrv6SID{{Sids: []string{sid}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND, Algorithm: 128}, SIDStructure: &table.SIDStructure{LocalBlock: 32, LocalNode: 16, LocalFunc: 16}}},
+				FlexAlgoDefs: map[table.Algorithm]*table.FlexAlgoDefinition{flexAlgo128: fad},
+			}
+		}
+		a := srv6Node("A", "2001:db8::a", []table.Algorithm{flexAlgo128})
+		mid := srv6Node("MID", "2001:db8::c", []table.Algorithm{table.AlgorithmSPF}) // Has a Prefix-SID but does not advertise SR-Algorithm 128.
+		b := srv6Node("B", "2001:db8::b", []table.Algorithm{flexAlgo128})
+
+		connectV6(a, mid, 1)
+		connectV6(mid, b, 1)
+
+		ted := buildTED(a, b, mid)
+
+		plane := table.Plane{Family: table.AFIPv6, DataPlane: table.DPSRv6, Algorithm: flexAlgo128}
+		_, err := cspf.Compute(ted, cspf.Request{Src: "A", Dst: "B", Plane: plane})
+		require.Error(t, err)
+
+		var topoErr *cspf.TopologyLimitationError
+		require.ErrorAs(t, err, &topoErr)
+		assert.Equal(t, "DESTINATION_UNREACHABLE", topoErr.Reason)
+	})
+
+	t.Run("algorithm 0 computation is unaffected by Flex-Algo participation data", func(t *testing.T) {
+		t.Parallel()
+
+		fad := flexAlgoFAD(0)
+		a := flexAlgoSRMPLSNode("A", 0, 10, fad)
+		b := flexAlgoSRMPLSNode("B", 1, 11, fad)
+		connectV4(a, b, 1)
+		ted := buildTED(a, b)
+
+		got, err := cspf.Compute(ted, cspf.Request{Src: "A", Dst: "B", Plane: scopeV4SRMPLS, Metric: table.IGPMetric})
+		require.NoError(t, err)
+		assert.Equal(t, []table.Segment{mplsSeg(1)}, got)
+	})
+}
+
+func flexASLA(attrs table.LinkAttributes) []*table.ASLA {
+	return []*table.ASLA{{
+		Applications: table.ApplicationMask{Standard: []byte{0x10, 0, 0, 0}},
+		Attributes:   attrs,
+	}}
+}
+
+func cloneNode(n *table.LsNode) *table.LsNode {
+	c := *n
+	c.Links = nil
+
+	return &c
 }

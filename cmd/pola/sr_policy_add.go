@@ -108,6 +108,7 @@ type waypoint struct {
 
 type dynamicPath struct {
 	Metric         string     `yaml:"metric"`
+	Algorithm      *uint32    `yaml:"algorithm"`
 	DataPlane      string     `yaml:"dataPlane"`
 	UnderlayFamily string     `yaml:"underlayFamily"`
 	Waypoints      []waypoint `yaml:"waypoints"`
@@ -149,7 +150,10 @@ const (
 	metricTypeDelay    = "delay"
 	metricTypeTE       = "te"
 	metricTypeHopcount = "hopcount"
+	metricTypeMinDelay = "min-delay"
 )
+
+const flexAlgoMin = 128
 
 const (
 	underlayFamilyIPv4 = "ipv4"
@@ -242,6 +246,12 @@ func translateCreateSRPolicyError(err error) error {
 			return fmt.Errorf("%s\n  hint: no path exists to the destination in the current topology", msg)
 		case reasonMetricNotCarried:
 			return fmt.Errorf("%s\n  hint: the requested metric type is not advertised on this topology", msg)
+		case reasonFlexAlgoDefNotFound:
+			return fmt.Errorf("%s\n  hint: no router advertises a Flex-Algo definition for this algorithm; check 'pola ted'", msg)
+		case reasonFlexAlgoUnsupported:
+			return fmt.Errorf("%s\n  hint: the Flex-Algo definition uses a metric or calculation type Pola does not support", msg)
+		case reasonFlexAlgoNotParticipating:
+			return fmt.Errorf("%s\n  hint: the headend or endpoint does not advertise participation in this algorithm", msg)
 		}
 	}
 
@@ -271,7 +281,12 @@ const sampleInput = "asn: 65000\n" +
 	"  color: 100\n" +
 	"  candidatePath:\n" +
 	"    dynamic:\n" +
-	"      metric: igp\n"
+	"      metric: igp\n\n" +
+	"or, to compute a Flex-Algo path, set algorithm instead of metric\n" +
+	"(the metric is determined by the Flex-Algo definition):\n\n" +
+	"  candidatePath:\n" +
+	"    dynamic:\n" +
+	"      algorithm: 128\n"
 
 func invalidInputError() error {
 	return fmt.Errorf("invalid input, example below:\n\n%s", sampleInput)
@@ -386,13 +401,30 @@ func buildPBCandidatePath(cp candidatePath) (*pb.CandidatePath, error) {
 }
 
 func buildPBDynamicPath(d dynamicPath) (*pb.DynamicPath, error) {
-	if d.Metric == "" {
+	var algorithm uint32
+	if d.Algorithm != nil {
+		algorithm = *d.Algorithm
+	}
+
+	isFlexAlgo := algorithm >= flexAlgoMin
+
+	switch {
+	case isFlexAlgo && d.Metric != "":
+		return nil, errors.New("candidatePath.dynamic.metric must not be set when algorithm selects a Flex-Algorithm")
+	case !isFlexAlgo && d.Metric == "":
 		return nil, invalidInputError()
 	}
 
-	metric, err := parseMetric(d.Metric)
-	if err != nil {
-		return nil, err
+	var (
+		metric pb.MetricType
+		err    error
+	)
+
+	if d.Metric != "" {
+		metric, err = parseMetric(d.Metric)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	dataPlane, err := parseDataPlane(d.DataPlane)
@@ -418,6 +450,7 @@ func buildPBDynamicPath(d dynamicPath) (*pb.DynamicPath, error) {
 		DataPlane:      dataPlane,
 		UnderlayFamily: underlayFamily,
 		Waypoints:      waypoints,
+		Algorithm:      algorithm,
 	}, nil
 }
 
@@ -431,6 +464,8 @@ func parseMetric(metric string) (pb.MetricType, error) {
 		return pb.MetricType_METRIC_TYPE_TE, nil
 	case metricTypeHopcount:
 		return pb.MetricType_METRIC_TYPE_HOPCOUNT, nil
+	case metricTypeMinDelay:
+		return pb.MetricType_METRIC_TYPE_MIN_DELAY, nil
 	default:
 		return 0, errors.New("invalid input `metric`")
 	}

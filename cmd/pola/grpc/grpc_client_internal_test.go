@@ -86,33 +86,33 @@ func (f *fakeClient) GetTED(_ context.Context, _ *pb.GetTEDRequest, _ ...grpc.Ca
 	return f.tedResp, f.tedErr
 }
 
-// sid_index presence must distinguish index 0 from an absent Prefix-SID.
-func TestCreateLsPrefix_SidIndexPresence(t *testing.T) {
+func TestCreateLsPrefix_SIDs(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name            string
-		prefix          *pb.LsPrefix
-		wantSidIndex    uint32
-		wantHasSidIndex bool
+		name     string
+		prefix   *pb.LsPrefix
+		wantSIDs []table.PrefixSID
 	}{
 		{
-			name:            "no Prefix-SID",
-			prefix:          &pb.LsPrefix{Prefix: testPrefix},
-			wantSidIndex:    0,
-			wantHasSidIndex: false,
+			name:     "no Prefix-SID",
+			prefix:   &pb.LsPrefix{Prefix: testPrefix},
+			wantSIDs: nil,
 		},
 		{
-			name:            "Prefix-SID index 0",
-			prefix:          &pb.LsPrefix{Prefix: testPrefix, SidIndex: proto.Uint32(0)},
-			wantSidIndex:    0,
-			wantHasSidIndex: true,
+			name:     "Prefix-SID index 0",
+			prefix:   &pb.LsPrefix{Prefix: testPrefix, Sids: []*pb.LsPrefixSID{{Algorithm: 0, Index: 0}}},
+			wantSIDs: []table.PrefixSID{{Algorithm: 0, Index: 0}},
 		},
 		{
-			name:            "Prefix-SID index 16000",
-			prefix:          &pb.LsPrefix{Prefix: testPrefix, SidIndex: proto.Uint32(16000)},
-			wantSidIndex:    16000,
-			wantHasSidIndex: true,
+			name:     "Prefix-SID index 16000",
+			prefix:   &pb.LsPrefix{Prefix: testPrefix, Sids: []*pb.LsPrefixSID{{Algorithm: 0, Index: 16000}}},
+			wantSIDs: []table.PrefixSID{{Algorithm: 0, Index: 16000}},
+		},
+		{
+			name:     "multiple algorithms",
+			prefix:   &pb.LsPrefix{Prefix: testPrefix, Sids: []*pb.LsPrefixSID{{Algorithm: 0, Index: 16000}, {Algorithm: 128, Index: 7}}},
+			wantSIDs: []table.PrefixSID{{Algorithm: 0, Index: 16000}, {Algorithm: 128, Index: 7}},
 		},
 	}
 
@@ -122,9 +122,7 @@ func TestCreateLsPrefix_SidIndexPresence(t *testing.T) {
 
 			lsPrefix, err := createLsPrefix(table.NewLsNode(65000, "0000.0000.0001"), tt.prefix)
 			require.NoError(t, err)
-			assert.Equal(t, tt.wantSidIndex, lsPrefix.SidIndex)
-			assert.Equal(t, tt.wantHasSidIndex, lsPrefix.HasSidIndex)
-			assert.Equal(t, tt.wantHasSidIndex, lsPrefix.HasPrefixSID())
+			assert.Equal(t, tt.wantSIDs, lsPrefix.SIDs)
 		})
 	}
 }
@@ -891,6 +889,7 @@ func TestMetricTypeFromPB(t *testing.T) {
 		{"te", pb.MetricType_METRIC_TYPE_TE, table.TEMetric},
 		{"delay", pb.MetricType_METRIC_TYPE_DELAY, table.DelayMetric},
 		{"hopcount", pb.MetricType_METRIC_TYPE_HOPCOUNT, table.HopcountMetric},
+		{"min delay", pb.MetricType_METRIC_TYPE_MIN_DELAY, table.MinDelayMetric},
 		{"unspecified maps to no optimization objective (explicit path)", pb.MetricType_METRIC_TYPE_UNSPECIFIED, table.UnspecifiedMetric},
 	}
 	for _, tt := range tests {
@@ -1239,7 +1238,7 @@ func TestGetTED_Success(t *testing.T) {
 			},
 		},
 		Prefixes: []*pb.LsPrefix{
-			{Prefix: testPrefix, SidIndex: proto.Uint32(1)},
+			{Prefix: testPrefix, Sids: []*pb.LsPrefixSID{{Algorithm: 0, Index: 1}}},
 			{Prefix: "10.0.0.2/32"},
 		},
 		Srv6Sids: []*pb.LsSrv6SID{
@@ -1249,6 +1248,10 @@ func TestGetTED_Success(t *testing.T) {
 				SidStructure:     &pb.SidStructure{LocalBlock: 32, LocalNode: 16, LocalFunc: 0, LocalArg: 80},
 				MultiTopoIds:     []*pb.MultiTopoID{{MultiTopoId: 1}},
 			},
+		},
+		SrAlgorithms: []uint32{0, 128},
+		FlexAlgoDefs: []*pb.LsFlexAlgoDef{
+			{Algorithm: 128, MetricTypeKnown: true, Priority: 100},
 		},
 	}
 	nodeB := &pb.LsNode{Asn: 65000, RouterId: testRouterID2}
@@ -1293,9 +1296,10 @@ func TestGetTED_Success(t *testing.T) {
 	assert.False(t, link1.Remote.IPv6.IsValid())
 
 	require.Len(t, a.Prefixes, 2)
-	assert.True(t, a.Prefixes[0].HasPrefixSID())
-	assert.Equal(t, uint32(1), a.Prefixes[0].SidIndex)
-	assert.False(t, a.Prefixes[1].HasPrefixSID())
+	assert.True(t, a.Prefixes[0].HasPrefixSID(table.AlgorithmSPF))
+	index, _ := a.Prefixes[0].SIDIndex(table.AlgorithmSPF)
+	assert.Equal(t, uint32(1), index)
+	assert.False(t, a.Prefixes[1].HasPrefixSID(table.AlgorithmSPF))
 
 	require.Len(t, a.SRv6SIDs, 1)
 	sid := a.SRv6SIDs[0]
@@ -1303,6 +1307,10 @@ func TestGetTED_Success(t *testing.T) {
 	assert.Equal(t, []uint32{1}, sid.MultiTopoIDs)
 	assert.Equal(t, table.EndpointBehavior{Behavior: table.BehaviorEND, Flags: 1, Algorithm: 0}, sid.EndpointBehavior)
 	assert.Equal(t, &table.SIDStructure{LocalBlock: 32, LocalNode: 16, LocalFunc: 0, LocalArg: 80}, sid.SIDStructure)
+
+	assert.Equal(t, []table.Algorithm{0, 128}, a.SRAlgorithms)
+	require.Len(t, a.FlexAlgoDefs, 1)
+	assert.Equal(t, uint8(100), a.FlexAlgoDefs[128].Priority)
 }
 
 func TestGetTED_PropagatesConversionErrors(t *testing.T) {
@@ -1325,6 +1333,25 @@ func TestGetTED_PropagatesConversionErrors(t *testing.T) {
 		t.Parallel()
 
 		node := &pb.LsNode{RouterId: testRouterID1, Prefixes: []*pb.LsPrefix{{Prefix: "not-a-prefix"}}}
+		_, err := GetTED(&fakeClient{tedResp: &pb.GetTEDResponse{Enabled: true, Nodes: []*pb.LsNode{node}}})
+		require.Error(t, err)
+	})
+
+	t.Run("SR algorithm overflow", func(t *testing.T) {
+		t.Parallel()
+
+		node := &pb.LsNode{RouterId: testRouterID1, SrAlgorithms: []uint32{math.MaxUint8 + 1}}
+		_, err := GetTED(&fakeClient{tedResp: &pb.GetTEDResponse{Enabled: true, Nodes: []*pb.LsNode{node}}})
+		require.Error(t, err)
+	})
+
+	t.Run("invalid Flex-Algo definition", func(t *testing.T) {
+		t.Parallel()
+
+		node := &pb.LsNode{
+			RouterId:     testRouterID1,
+			FlexAlgoDefs: []*pb.LsFlexAlgoDef{{Algorithm: math.MaxUint8 + 1}},
+		}
 		_, err := GetTED(&fakeClient{tedResp: &pb.GetTEDResponse{Enabled: true, Nodes: []*pb.LsNode{node}}})
 		require.Error(t, err)
 	})
@@ -1638,4 +1665,147 @@ func TestWaypointsFromPB(t *testing.T) {
 
 	got := waypointsFromPB([]*pb.Waypoint{{RouterId: "r1", Sid: "16001"}, {RouterId: "r2"}})
 	assert.Equal(t, []table.Waypoint{{RouterID: "r1", SID: "16001"}, {RouterID: "r2"}}, got)
+}
+
+func TestCreateMetric_MinDelay(t *testing.T) {
+	t.Parallel()
+
+	got, err := createMetric(&pb.Metric{Type: pb.MetricType_METRIC_TYPE_MIN_DELAY, Value: 50})
+	require.NoError(t, err)
+	assert.Equal(t, table.NewMetric(table.MinDelayMetric, 50), got)
+}
+
+func TestFlexAlgoDefsFromPB_Empty(t *testing.T) {
+	t.Parallel()
+
+	got, err := flexAlgoDefsFromPB(nil)
+	require.NoError(t, err)
+	assert.Nil(t, got)
+
+	got, err = flexAlgoDefsFromPB([]*pb.LsFlexAlgoDef{})
+	require.NoError(t, err)
+	assert.Nil(t, got)
+}
+
+func TestFlexAlgoDefsFromPB_Valid(t *testing.T) {
+	t.Parallel()
+
+	got, err := flexAlgoDefsFromPB([]*pb.LsFlexAlgoDef{
+		{
+			Algorithm:          128,
+			MetricType:         0,
+			MetricTypeKnown:    true,
+			CalcType:           0,
+			Priority:           100,
+			ExcludeAnyAffinity: []uint32{1},
+			IncludeAnyAffinity: []uint32{2},
+			IncludeAllAffinity: []uint32{4},
+			ExcludeSrlg:        []uint32{1, 2, 3},
+			DefinitionFlags:    []byte{0x1},
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Len(t, got, 1)
+
+	def := got[128]
+	require.NotNil(t, def)
+	assert.Equal(t, table.Algorithm(128), def.Algorithm)
+	assert.Equal(t, uint8(0), def.MetricType)
+	assert.True(t, def.MetricTypeKnown)
+	assert.Equal(t, uint8(0), def.CalcType)
+	assert.Equal(t, uint8(100), def.Priority)
+	assert.Equal(t, table.Affinity([]uint32{1}), def.ExcludeAny)
+	assert.Equal(t, table.Affinity([]uint32{2}), def.IncludeAny)
+	assert.Equal(t, table.Affinity([]uint32{4}), def.IncludeAll)
+	assert.Equal(t, []uint32{1, 2, 3}, def.ExcludeSRLG)
+	assert.Equal(t, []byte{0x1}, def.Flags)
+}
+
+func TestFlexAlgoDefsFromPB_AlgorithmOverflow(t *testing.T) {
+	t.Parallel()
+
+	_, err := flexAlgoDefsFromPB([]*pb.LsFlexAlgoDef{
+		{Algorithm: math.MaxUint8 + 1},
+	})
+	require.Error(t, err)
+}
+
+func TestFlexAlgoDefsFromPB_MetricTypeOverflow(t *testing.T) {
+	t.Parallel()
+
+	_, err := flexAlgoDefsFromPB([]*pb.LsFlexAlgoDef{
+		{Algorithm: 128, MetricType: math.MaxUint8 + 1},
+	})
+	require.Error(t, err)
+}
+
+func TestFlexAlgoDefsFromPB_CalcTypeOverflow(t *testing.T) {
+	t.Parallel()
+
+	_, err := flexAlgoDefsFromPB([]*pb.LsFlexAlgoDef{
+		{Algorithm: 128, MetricType: 0, CalcType: math.MaxUint8 + 1},
+	})
+	require.Error(t, err)
+}
+
+func TestFlexAlgoDefsFromPB_PriorityOverflow(t *testing.T) {
+	t.Parallel()
+
+	_, err := flexAlgoDefsFromPB([]*pb.LsFlexAlgoDef{
+		{Algorithm: 128, MetricType: 0, CalcType: 0, Priority: math.MaxUint8 + 1},
+	})
+	require.Error(t, err)
+}
+
+func TestCreateLsPrefix_AlgorithmOverflow(t *testing.T) {
+	t.Parallel()
+
+	_, err := createLsPrefix(table.NewLsNode(65000, "0000.0000.0001"), &pb.LsPrefix{
+		Prefix: testPrefix,
+		Sids: []*pb.LsPrefixSID{
+			{Algorithm: math.MaxUint8 + 1, Index: 16000},
+		},
+	})
+	require.Error(t, err)
+}
+
+func TestCandidatePathFromPB_DynamicAlgorithmOverflow(t *testing.T) {
+	t.Parallel()
+
+	_, err := candidatePathFromPB(&pb.CandidatePath{
+		Path: &pb.CandidatePath_Dynamic{
+			Dynamic: &pb.DynamicPath{
+				Algorithm: math.MaxUint8 + 1,
+			},
+		},
+	})
+	require.Error(t, err)
+}
+
+func TestCreateLsLink_ASLA(t *testing.T) {
+	t.Parallel()
+
+	te, minDelay := uint32(0), uint32(15)
+	local, remote := table.NewLsNode(65000, "1.1.1.1"), table.NewLsNode(65000, "2.2.2.2")
+
+	got, err := createLsLink(local, remote, &pb.LsLink{
+		AslaMalformed: true,
+		Asla: []*pb.LsApplicationAttributes{{
+			StandardApplications: []byte{0x10, 0, 0, 0},
+			Affinity:             []uint32{1, 2},
+			Srlgs:                []uint32{9},
+			TeMetric:             &te,
+			MinDelay:             &minDelay,
+		}},
+	})
+	require.NoError(t, err)
+
+	assert.True(t, got.ASLAMalformed)
+	require.Len(t, got.ASLA, 1)
+	assert.Equal(t, []byte{0x10, 0, 0, 0}, got.ASLA[0].Applications.Standard)
+	assert.Equal(t, table.Affinity{1, 2}, got.ASLA[0].Attributes.Affinity)
+	assert.Equal(t, &te, got.ASLA[0].Attributes.TEMetric, "an advertised zero must stay distinct from absent")
+	assert.Nil(t, got.ASLA[0].Attributes.Delay)
+	assert.Equal(t, &minDelay, got.ASLA[0].Attributes.MinDelay)
 }

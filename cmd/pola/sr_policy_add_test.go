@@ -44,6 +44,9 @@ func TestReasonConstantsMatchServer(t *testing.T) {
 	assert.Equal(t, server.ReasonPCEPSessionNotSynced, reasonPCEPSessionNotSynced)
 	assert.Equal(t, server.ReasonPCEPSessionNotFound, reasonPCEPSessionNotFound)
 	assert.Equal(t, server.ReasonSIDValidationFailed, reasonSIDValidationFailed)
+	assert.Equal(t, server.ReasonFlexAlgoDefinitionNotFound, reasonFlexAlgoDefNotFound)
+	assert.Equal(t, server.ReasonFlexAlgoUnsupported, reasonFlexAlgoUnsupported)
+	assert.Equal(t, server.ReasonFlexAlgoNotParticipating, reasonFlexAlgoNotParticipating)
 }
 
 func TestTranslateCreateSRPolicyError(t *testing.T) {
@@ -72,6 +75,9 @@ func TestTranslateCreateSRPolicyError(t *testing.T) {
 		{"missing PCEP session gets a `pola session` hint", newErr(codes.NotFound, "PCEP_SESSION_NOT_FOUND", "no session with address 10.0.0.1 found"), "pola session"},
 		{"unreachable destination gets a topology hint", newErr(codes.FailedPrecondition, "DESTINATION_UNREACHABLE", "next node not found"), "no path exists"},
 		{"uncarried metric gets a metric hint", newErr(codes.FailedPrecondition, "METRIC_NOT_CARRIED", "metric METRIC_TYPE_TE not defined"), "not advertised"},
+		{"missing Flex-Algo definition gets a FAD hint", newErr(codes.FailedPrecondition, "FLEX_ALGO_DEFINITION_NOT_FOUND", "no Flex-Algo definition"), "Flex-Algo definition"},
+		{"unsupported Flex-Algo definition gets a hint", newErr(codes.FailedPrecondition, "FLEX_ALGO_UNSUPPORTED", "unsupported metric type"), "does not support"},
+		{"non-participating endpoint gets a hint", newErr(codes.FailedPrecondition, "FLEX_ALGO_NOT_PARTICIPATING", "does not participate"), "does not advertise participation"},
 		{"invalid argument gets no hint", newErr(codes.InvalidArgument, "INVALID_REQUEST", "ASN must not be zero"), ""},
 		{"a plain error passes through unchanged", assert.AnError, ""},
 	}
@@ -389,6 +395,49 @@ func TestBuildCreateSRPolicyRequest(t *testing.T) {
 			},
 		}
 		assert.Equal(t, want, req.GetSrPolicy())
+	})
+
+	t.Run("dynamic path with a Flex-Algo algorithm omits metric", func(t *testing.T) {
+		t.Parallel()
+
+		algo := uint32(128)
+		p := srPolicy{
+			PCEPSessionAddr:  netip.MustParseAddr(testPeerAddr1),
+			HeadendRouterID:  testRouterID1,
+			EndpointRouterID: testRouterID2,
+			Name:             testPolicyName,
+			Color:            100,
+			CandidatePath: candidatePath{
+				Dynamic: &dynamicPath{Algorithm: &algo},
+			},
+		}
+
+		req, err := buildCreateSRPolicyRequest(inputFormat{ASN: 65000, SRPolicy: p}, false)
+		require.NoError(t, err)
+
+		dyn := req.GetSrPolicy().GetCandidatePath().GetDynamic()
+		require.NotNil(t, dyn)
+		assert.Equal(t, uint32(128), dyn.GetAlgorithm())
+		assert.Equal(t, pb.MetricType_METRIC_TYPE_UNSPECIFIED, dyn.GetMetric())
+	})
+
+	t.Run("a Flex-Algo algorithm together with a metric is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		algo := uint32(128)
+		p := srPolicy{
+			PCEPSessionAddr:  netip.MustParseAddr(testPeerAddr1),
+			HeadendRouterID:  testRouterID1,
+			EndpointRouterID: testRouterID2,
+			Color:            100,
+			CandidatePath: candidatePath{
+				Dynamic: &dynamicPath{Metric: metricTypeIGP, Algorithm: &algo},
+			},
+		}
+
+		_, err := buildCreateSRPolicyRequest(inputFormat{ASN: 65000, SRPolicy: p}, false)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "must not be set when algorithm selects a Flex-Algorithm")
 	})
 
 	t.Run("dynamic path with underlayFamily=ipv6 and dataPlane=srv6", func(t *testing.T) {
@@ -808,6 +857,7 @@ func TestParseMetric(t *testing.T) {
 		{metricTypeDelay, metricTypeDelay, pb.MetricType_METRIC_TYPE_DELAY},
 		{"te", "te", pb.MetricType_METRIC_TYPE_TE},
 		{metricTypeHopcount, metricTypeHopcount, pb.MetricType_METRIC_TYPE_HOPCOUNT},
+		{metricTypeMinDelay, metricTypeMinDelay, pb.MetricType_METRIC_TYPE_MIN_DELAY},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

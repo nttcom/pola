@@ -78,13 +78,14 @@ Use `pola ted` to see what `polad` currently holds.
 
 ## What the TED contains
 
-- Nodes, keyed by IGP router ID. A dual-stack node is one node.
-- Prefixes with Prefix-SIDs, and the SRGB.
-- Links with IGP, TE, and delay metrics, Adj-SIDs, and SRv6 End.X SIDs.
+- Nodes, keyed by IGP router ID. A dual-stack node is one node. Nodes also contain their advertised SR-Algorithms and Flexible Algorithm Definitions (FADs; RFC 9350, RFC 9351).
+- Prefixes with a Prefix-SID per advertised algorithm, and the SRGB.
+- Links with top-level IGP, TE, delay, and min-delay metrics, administrative groups (including the Extended Administrative Group), SRLGs, Adj-SIDs, and SRv6 End.X SIDs.
+- Application-Specific Link Attributes (ASLA, RFC 9294): application masks and application-scoped affinity, SRLGs, TE metric, delay, and min-delay. Flex-Algo selects among these as described in [Link attributes]({{< ref "/docs/user/dynamic-paths#link-attributes" >}}).
 - SRv6 SIDs with endpoint behavior and SID structure.
 
-The TED does not include MSD, bandwidth, administrative groups, SRLGs, or the SRv6 Locator TLV.
-A TE or delay metric of 0 is treated as not advertised.
+Information not listed here, such as MSD, bandwidth, the SRv6 Locator TLV, and FAPM, is not stored; see [Not supported]({{< ref "/docs/reference/standards#ted" >}}).
+A top-level TE, delay, or min-delay metric of 0 is treated as not advertised. Inside ASLA, 0 is a valid value.
 
 ## Constraints
 

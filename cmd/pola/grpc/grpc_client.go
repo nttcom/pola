@@ -677,11 +677,17 @@ func candidatePathFromPB(cp *pb.CandidatePath) (table.CandidatePath, error) {
 
 	switch v := cp.GetPath().(type) {
 	case *pb.CandidatePath_Dynamic:
+		algo, err := safecast.Uint8(v.Dynamic.GetAlgorithm(), "Dynamic path algorithm")
+		if err != nil {
+			return table.CandidatePath{}, err
+		}
+
 		tableCP.Dynamic = &table.DynamicPath{
 			Metric: metricTypeFromPB(v.Dynamic.GetMetric()),
 			Plane: table.Plane{
 				Family:    fromPBAddressFamily(v.Dynamic.GetUnderlayFamily()),
 				DataPlane: fromPBDataPlane(v.Dynamic.GetDataPlane()),
+				Algorithm: table.Algorithm(algo),
 			},
 			Waypoints: waypointsFromPB(v.Dynamic.GetWaypoints()),
 		}
@@ -771,6 +777,8 @@ func metricTypeFromPB(metricType pb.MetricType) table.MetricType {
 		return table.DelayMetric
 	case pb.MetricType_METRIC_TYPE_HOPCOUNT:
 		return table.HopcountMetric
+	case pb.MetricType_METRIC_TYPE_MIN_DELAY:
+		return table.MinDelayMetric
 	default:
 		return table.UnspecifiedMetric
 	}
@@ -927,7 +935,9 @@ func GetTED(client pb.PCEServiceClient) (*table.LsTED, error) {
 		Nodes: make(map[string]*table.LsNode),
 	}
 
-	initializeLsNodes(ted, ret.GetNodes())
+	if err := initializeLsNodes(ted, ret.GetNodes()); err != nil {
+		return nil, err
+	}
 
 	for _, node := range ret.GetNodes() {
 		if err := addLsNode(ted, node); err != nil {
@@ -939,7 +949,7 @@ func GetTED(client pb.PCEServiceClient) (*table.LsTED, error) {
 }
 
 // initializeLsNodes initializes LsNodes in the LsTED table.
-func initializeLsNodes(ted *table.LsTED, nodes []*pb.LsNode) {
+func initializeLsNodes(ted *table.LsTED, nodes []*pb.LsNode) error {
 	for _, node := range nodes {
 		lsNode := table.NewLsNode(node.GetAsn(), node.GetRouterId())
 		lsNode.Hostname = node.GetHostname()
@@ -947,8 +957,72 @@ func initializeLsNodes(ted *table.LsTED, nodes []*pb.LsNode) {
 		lsNode.SrgbBegin = node.GetSrgbBegin()
 		lsNode.SrgbEnd = node.GetSrgbEnd()
 
+		for _, a := range node.GetSrAlgorithms() {
+			algo, err := safecast.Uint8(a, "SR algorithm")
+			if err != nil {
+				return err
+			}
+
+			lsNode.SRAlgorithms = append(lsNode.SRAlgorithms, table.Algorithm(algo))
+		}
+
+		defs, err := flexAlgoDefsFromPB(node.GetFlexAlgoDefs())
+		if err != nil {
+			return err
+		}
+
+		lsNode.FlexAlgoDefs = defs
+
 		ted.Nodes[lsNode.RouterID] = lsNode
 	}
+
+	return nil
+}
+
+func flexAlgoDefsFromPB(defs []*pb.LsFlexAlgoDef) (map[table.Algorithm]*table.FlexAlgoDefinition, error) {
+	if len(defs) == 0 {
+		return nil, nil
+	}
+
+	out := make(map[table.Algorithm]*table.FlexAlgoDefinition, len(defs))
+
+	for _, d := range defs {
+		algo, err := safecast.Uint8(d.GetAlgorithm(), "Flex-Algo algorithm")
+		if err != nil {
+			return nil, err
+		}
+
+		metricType, err := safecast.Uint8(d.GetMetricType(), "Flex-Algo metric type")
+		if err != nil {
+			return nil, err
+		}
+
+		calcType, err := safecast.Uint8(d.GetCalcType(), "Flex-Algo calculation type")
+		if err != nil {
+			return nil, err
+		}
+
+		priority, err := safecast.Uint8(d.GetPriority(), "Flex-Algo priority")
+		if err != nil {
+			return nil, err
+		}
+
+		out[table.Algorithm(algo)] = &table.FlexAlgoDefinition{
+			Algorithm:       table.Algorithm(algo),
+			MetricType:      metricType,
+			MetricTypeKnown: d.GetMetricTypeKnown(),
+			CalcType:        calcType,
+			Priority:        priority,
+			ExcludeAny:      table.Affinity(d.GetExcludeAnyAffinity()),
+			IncludeAny:      table.Affinity(d.GetIncludeAnyAffinity()),
+			IncludeAll:      table.Affinity(d.GetIncludeAllAffinity()),
+			ExcludeSRLG:     d.GetExcludeSrlg(),
+			Flags:           d.GetDefinitionFlags(),
+			Unsupported:     d.GetUnsupported(),
+		}
+	}
+
+	return out, nil
 }
 
 func addLsNode(ted *table.LsTED, node *pb.LsNode) error {
@@ -995,9 +1069,17 @@ func createLsPrefix(lsNode *table.LsNode, prefix *pb.LsPrefix) (*table.LsPrefix,
 		return nil, fmt.Errorf("parse prefix %q: %w", prefix.GetPrefix(), err)
 	}
 
-	if prefix.SidIndex != nil {
-		lsPrefix.SidIndex = prefix.GetSidIndex()
-		lsPrefix.HasSidIndex = true
+	for _, s := range prefix.GetSids() {
+		algo, err := safecast.Uint8(s.GetAlgorithm(), "Prefix-SID algorithm")
+		if err != nil {
+			return nil, err
+		}
+
+		lsPrefix.SIDs = append(lsPrefix.SIDs, table.PrefixSID{
+			Algorithm: table.Algorithm(algo),
+			Index:     s.GetIndex(),
+			Flags:     s.GetFlags(),
+		})
 	}
 
 	return lsPrefix, nil
@@ -1043,6 +1125,28 @@ func createLsLink(localNode, remoteNode *table.LsNode, link *pb.LsLink) (*table.
 		}
 
 		lsLink.Srv6EndXSIDs = append(lsLink.Srv6EndXSIDs, srv6EndXSID)
+	}
+
+	lsLink.AdminGroup = link.GetAdminGroup()
+	lsLink.ExtendedAdminGroup = link.GetExtendedAdminGroup()
+	lsLink.SRLGs = link.GetSrlgs()
+	lsLink.ASLAMalformed = link.GetAslaMalformed()
+
+	for _, a := range link.GetAsla() {
+		lsLink.ASLA = append(lsLink.ASLA, &table.ASLA{
+			Applications: table.ApplicationMask{
+				Standard:    a.GetStandardApplications(),
+				UserDefined: a.GetUserDefinedApplications(),
+			},
+			Attributes: table.LinkAttributes{
+				Affinity:         a.GetAffinity(),
+				AffinityExtended: a.GetAffinityExtended(),
+				SRLGs:            a.GetSrlgs(),
+				TEMetric:         a.TeMetric,
+				Delay:            a.Delay,
+				MinDelay:         a.MinDelay,
+			},
+		})
 	}
 
 	return lsLink, nil
@@ -1092,6 +1196,8 @@ func createMetric(metricInfo *pb.Metric) (*table.Metric, error) {
 		return table.NewMetric(table.DelayMetric, metricInfo.GetValue()), nil
 	case pb.MetricType_METRIC_TYPE_HOPCOUNT:
 		return table.NewMetric(table.HopcountMetric, metricInfo.GetValue()), nil
+	case pb.MetricType_METRIC_TYPE_MIN_DELAY:
+		return table.NewMetric(table.MinDelayMetric, metricInfo.GetValue()), nil
 	default:
 		return nil, errors.New("unknown metric type")
 	}

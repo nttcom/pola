@@ -56,11 +56,15 @@ func writeSRPolicyItemText(ew *errWriter, policy table.SRPolicy) {
 	switch {
 	case policy.CandidatePath.Dynamic != nil:
 		ew.printf("    Type: dynamic\n")
-		ew.printf("    Metric: %s\n", policy.CandidatePath.Dynamic.Metric.DisplayString())
+
+		if metric := policy.CandidatePath.Dynamic.Metric; metric != table.UnspecifiedMetric {
+			ew.printf("    Metric: %s\n", metric.DisplayString())
+		}
 
 		if plane := policy.CandidatePath.Dynamic.Plane; plane != (table.Plane{}) {
 			ew.printf("    UnderlayFamily: %s\n", plane.Family)
 			ew.printf("    DataPlane: %s\n", plane.DataPlane)
+			ew.printf("    Algorithm: %s\n", plane.Algorithm)
 		}
 	case policy.CandidatePath.Explicit != nil:
 		ew.printf("    Type: explicit\n")

@@ -467,6 +467,8 @@ const (
 	MetricType_METRIC_TYPE_TE          MetricType = 2
 	MetricType_METRIC_TYPE_DELAY       MetricType = 3
 	MetricType_METRIC_TYPE_HOPCOUNT    MetricType = 4
+	// Minimum unidirectional link delay; Flex-Algo Metric-Type 1 (RFC 8570 §4.2).
+	MetricType_METRIC_TYPE_MIN_DELAY MetricType = 5
 )
 
 // Enum value maps for MetricType.
@@ -477,6 +479,7 @@ var (
 		2: "METRIC_TYPE_TE",
 		3: "METRIC_TYPE_DELAY",
 		4: "METRIC_TYPE_HOPCOUNT",
+		5: "METRIC_TYPE_MIN_DELAY",
 	}
 	MetricType_value = map[string]int32{
 		"METRIC_TYPE_UNSPECIFIED": 0,
@@ -484,6 +487,7 @@ var (
 		"METRIC_TYPE_TE":          2,
 		"METRIC_TYPE_DELAY":       3,
 		"METRIC_TYPE_HOPCOUNT":    4,
+		"METRIC_TYPE_MIN_DELAY":   5,
 	}
 )
 
@@ -683,16 +687,21 @@ func (x *Waypoint) GetSid() string {
 }
 
 type DynamicPath struct {
-	state  protoimpl.MessageState `protogen:"open.v1"`
-	Metric MetricType             `protobuf:"varint,1,opt,name=metric,proto3,enum=api.pola.v1.MetricType" json:"metric,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Required for the default SPF algorithm; unset for Flex-Algo, which uses
+	// the metric defined in the FAD (RFC 9350 §5.1).
+	Metric MetricType `protobuf:"varint,1,opt,name=metric,proto3,enum=api.pola.v1.MetricType" json:"metric,omitempty"`
 	// Unspecified uses the unique viable data plane; rejected if ambiguous.
 	DataPlane DataPlane `protobuf:"varint,2,opt,name=data_plane,json=dataPlane,proto3,enum=api.pola.v1.DataPlane" json:"data_plane,omitempty"`
 	// Unspecified uses the unique viable family; rejected if ambiguous.
 	// Pola extension; no IETF counterpart.
 	UnderlayFamily AddressFamily `protobuf:"varint,3,opt,name=underlay_family,json=underlayFamily,proto3,enum=api.pola.v1.AddressFamily" json:"underlay_family,omitempty"`
 	Waypoints      []*Waypoint   `protobuf:"bytes,4,rep,name=waypoints,proto3" json:"waypoints,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// IGP algorithm (RFC 9350 §4): 0 = default SPF, 128-255 = Flex-Algo.
+	// 1-127 are invalid.
+	Algorithm     uint32 `protobuf:"varint,5,opt,name=algorithm,proto3" json:"algorithm,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *DynamicPath) Reset() {
@@ -751,6 +760,13 @@ func (x *DynamicPath) GetWaypoints() []*Waypoint {
 		return x.Waypoints
 	}
 	return nil
+}
+
+func (x *DynamicPath) GetAlgorithm() uint32 {
+	if x != nil {
+		return x.Algorithm
+	}
+	return 0
 }
 
 type ExplicitPath struct {
@@ -2810,17 +2826,77 @@ func (x *LsSrv6SID) GetMultiTopoIds() []*MultiTopoID {
 	return nil
 }
 
+type LsPrefixSID struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Algorithm     uint32                 `protobuf:"varint,1,opt,name=algorithm,proto3" json:"algorithm,omitempty"`
+	Index         uint32                 `protobuf:"varint,2,opt,name=index,proto3" json:"index,omitempty"`
+	Flags         uint32                 `protobuf:"varint,3,opt,name=flags,proto3" json:"flags,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LsPrefixSID) Reset() {
+	*x = LsPrefixSID{}
+	mi := &file_api_pola_v1_pola_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LsPrefixSID) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LsPrefixSID) ProtoMessage() {}
+
+func (x *LsPrefixSID) ProtoReflect() protoreflect.Message {
+	mi := &file_api_pola_v1_pola_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LsPrefixSID.ProtoReflect.Descriptor instead.
+func (*LsPrefixSID) Descriptor() ([]byte, []int) {
+	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *LsPrefixSID) GetAlgorithm() uint32 {
+	if x != nil {
+		return x.Algorithm
+	}
+	return 0
+}
+
+func (x *LsPrefixSID) GetIndex() uint32 {
+	if x != nil {
+		return x.Index
+	}
+	return 0
+}
+
+func (x *LsPrefixSID) GetFlags() uint32 {
+	if x != nil {
+		return x.Flags
+	}
+	return 0
+}
+
 type LsPrefix struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Prefix        string                 `protobuf:"bytes,1,opt,name=prefix,proto3" json:"prefix,omitempty"`
-	SidIndex      *uint32                `protobuf:"varint,2,opt,name=sid_index,json=sidIndex,proto3,oneof" json:"sid_index,omitempty"`
+	Sids          []*LsPrefixSID         `protobuf:"bytes,3,rep,name=sids,proto3" json:"sids,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *LsPrefix) Reset() {
 	*x = LsPrefix{}
-	mi := &file_api_pola_v1_pola_proto_msgTypes[32]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2832,7 +2908,7 @@ func (x *LsPrefix) String() string {
 func (*LsPrefix) ProtoMessage() {}
 
 func (x *LsPrefix) ProtoReflect() protoreflect.Message {
-	mi := &file_api_pola_v1_pola_proto_msgTypes[32]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2845,7 +2921,7 @@ func (x *LsPrefix) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LsPrefix.ProtoReflect.Descriptor instead.
 func (*LsPrefix) Descriptor() ([]byte, []int) {
-	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{32}
+	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *LsPrefix) GetPrefix() string {
@@ -2855,11 +2931,11 @@ func (x *LsPrefix) GetPrefix() string {
 	return ""
 }
 
-func (x *LsPrefix) GetSidIndex() uint32 {
-	if x != nil && x.SidIndex != nil {
-		return *x.SidIndex
+func (x *LsPrefix) GetSids() []*LsPrefixSID {
+	if x != nil {
+		return x.Sids
 	}
-	return 0
+	return nil
 }
 
 type Metric struct {
@@ -2872,7 +2948,7 @@ type Metric struct {
 
 func (x *Metric) Reset() {
 	*x = Metric{}
-	mi := &file_api_pola_v1_pola_proto_msgTypes[33]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2884,7 +2960,7 @@ func (x *Metric) String() string {
 func (*Metric) ProtoMessage() {}
 
 func (x *Metric) ProtoReflect() protoreflect.Message {
-	mi := &file_api_pola_v1_pola_proto_msgTypes[33]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2897,7 +2973,7 @@ func (x *Metric) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Metric.ProtoReflect.Descriptor instead.
 func (*Metric) Descriptor() ([]byte, []int) {
-	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{33}
+	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *Metric) GetType() MetricType {
@@ -2926,7 +3002,7 @@ type Srv6EndXSID struct {
 
 func (x *Srv6EndXSID) Reset() {
 	*x = Srv6EndXSID{}
-	mi := &file_api_pola_v1_pola_proto_msgTypes[34]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2938,7 +3014,7 @@ func (x *Srv6EndXSID) String() string {
 func (*Srv6EndXSID) ProtoMessage() {}
 
 func (x *Srv6EndXSID) ProtoReflect() protoreflect.Message {
-	mi := &file_api_pola_v1_pola_proto_msgTypes[34]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2951,7 +3027,7 @@ func (x *Srv6EndXSID) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Srv6EndXSID.ProtoReflect.Descriptor instead.
 func (*Srv6EndXSID) Descriptor() ([]byte, []int) {
-	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{34}
+	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *Srv6EndXSID) GetSids() []*SID {
@@ -2996,7 +3072,7 @@ type LsLinkEndpoint struct {
 
 func (x *LsLinkEndpoint) Reset() {
 	*x = LsLinkEndpoint{}
-	mi := &file_api_pola_v1_pola_proto_msgTypes[35]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3008,7 +3084,7 @@ func (x *LsLinkEndpoint) String() string {
 func (*LsLinkEndpoint) ProtoMessage() {}
 
 func (x *LsLinkEndpoint) ProtoReflect() protoreflect.Message {
-	mi := &file_api_pola_v1_pola_proto_msgTypes[35]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3021,7 +3097,7 @@ func (x *LsLinkEndpoint) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LsLinkEndpoint.ProtoReflect.Descriptor instead.
 func (*LsLinkEndpoint) Descriptor() ([]byte, []int) {
-	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{35}
+	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *LsLinkEndpoint) GetRouterId() string {
@@ -3070,7 +3146,7 @@ type AdjSid struct {
 
 func (x *AdjSid) Reset() {
 	*x = AdjSid{}
-	mi := &file_api_pola_v1_pola_proto_msgTypes[36]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3082,7 +3158,7 @@ func (x *AdjSid) String() string {
 func (*AdjSid) ProtoMessage() {}
 
 func (x *AdjSid) ProtoReflect() protoreflect.Message {
-	mi := &file_api_pola_v1_pola_proto_msgTypes[36]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3095,7 +3171,7 @@ func (x *AdjSid) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AdjSid.ProtoReflect.Descriptor instead.
 func (*AdjSid) Descriptor() ([]byte, []int) {
-	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{36}
+	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *AdjSid) GetFamily() AddressFamily {
@@ -3113,19 +3189,26 @@ func (x *AdjSid) GetSid() uint32 {
 }
 
 type LsLink struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Local         *LsLinkEndpoint        `protobuf:"bytes,1,opt,name=local,proto3" json:"local,omitempty"`
-	Remote        *LsLinkEndpoint        `protobuf:"bytes,2,opt,name=remote,proto3" json:"remote,omitempty"`
-	Metrics       []*Metric              `protobuf:"bytes,3,rep,name=metrics,proto3" json:"metrics,omitempty"`
-	AdjSids       []*AdjSid              `protobuf:"bytes,4,rep,name=adj_sids,json=adjSids,proto3" json:"adj_sids,omitempty"`
-	Srv6EndXSids  []*Srv6EndXSID         `protobuf:"bytes,5,rep,name=srv6_end_x_sids,json=srv6EndXSids,proto3" json:"srv6_end_x_sids,omitempty"`
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	Local        *LsLinkEndpoint        `protobuf:"bytes,1,opt,name=local,proto3" json:"local,omitempty"`
+	Remote       *LsLinkEndpoint        `protobuf:"bytes,2,opt,name=remote,proto3" json:"remote,omitempty"`
+	Metrics      []*Metric              `protobuf:"bytes,3,rep,name=metrics,proto3" json:"metrics,omitempty"`
+	AdjSids      []*AdjSid              `protobuf:"bytes,4,rep,name=adj_sids,json=adjSids,proto3" json:"adj_sids,omitempty"`
+	Srv6EndXSids []*Srv6EndXSID         `protobuf:"bytes,5,rep,name=srv6_end_x_sids,json=srv6EndXSids,proto3" json:"srv6_end_x_sids,omitempty"`
+	// Administrative Group (RFC 5305 §3.1); absent and zero are indistinguishable.
+	AdminGroup         uint32   `protobuf:"varint,10,opt,name=admin_group,json=adminGroup,proto3" json:"admin_group,omitempty"`
+	ExtendedAdminGroup []uint32 `protobuf:"varint,11,rep,packed,name=extended_admin_group,json=extendedAdminGroup,proto3" json:"extended_admin_group,omitempty"`
+	Srlgs              []uint32 `protobuf:"varint,12,rep,packed,name=srlgs,proto3" json:"srlgs,omitempty"`
+	// Application-Specific Link Attributes (RFC 9294).
+	Asla          []*LsApplicationAttributes `protobuf:"bytes,13,rep,name=asla,proto3" json:"asla,omitempty"`
+	AslaMalformed bool                       `protobuf:"varint,14,opt,name=asla_malformed,json=aslaMalformed,proto3" json:"asla_malformed,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *LsLink) Reset() {
 	*x = LsLink{}
-	mi := &file_api_pola_v1_pola_proto_msgTypes[37]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3137,7 +3220,7 @@ func (x *LsLink) String() string {
 func (*LsLink) ProtoMessage() {}
 
 func (x *LsLink) ProtoReflect() protoreflect.Message {
-	mi := &file_api_pola_v1_pola_proto_msgTypes[37]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3150,7 +3233,7 @@ func (x *LsLink) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LsLink.ProtoReflect.Descriptor instead.
 func (*LsLink) Descriptor() ([]byte, []int) {
-	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{37}
+	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *LsLink) GetLocal() *LsLinkEndpoint {
@@ -3188,24 +3271,291 @@ func (x *LsLink) GetSrv6EndXSids() []*Srv6EndXSID {
 	return nil
 }
 
+func (x *LsLink) GetAdminGroup() uint32 {
+	if x != nil {
+		return x.AdminGroup
+	}
+	return 0
+}
+
+func (x *LsLink) GetExtendedAdminGroup() []uint32 {
+	if x != nil {
+		return x.ExtendedAdminGroup
+	}
+	return nil
+}
+
+func (x *LsLink) GetSrlgs() []uint32 {
+	if x != nil {
+		return x.Srlgs
+	}
+	return nil
+}
+
+func (x *LsLink) GetAsla() []*LsApplicationAttributes {
+	if x != nil {
+		return x.Asla
+	}
+	return nil
+}
+
+func (x *LsLink) GetAslaMalformed() bool {
+	if x != nil {
+		return x.AslaMalformed
+	}
+	return false
+}
+
+// One Application-Specific Link Attributes TLV (RFC 9294 §2).
+type LsApplicationAttributes struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// In standard_applications, bit 0 is the most significant bit of the
+	// first octet; bit 3 identifies Flex-Algo (RFC 9350 §12).
+	StandardApplications    []byte   `protobuf:"bytes,1,opt,name=standard_applications,json=standardApplications,proto3" json:"standard_applications,omitempty"`
+	UserDefinedApplications []byte   `protobuf:"bytes,2,opt,name=user_defined_applications,json=userDefinedApplications,proto3" json:"user_defined_applications,omitempty"`
+	Affinity                []uint32 `protobuf:"varint,3,rep,packed,name=affinity,proto3" json:"affinity,omitempty"`
+	Srlgs                   []uint32 `protobuf:"varint,4,rep,packed,name=srlgs,proto3" json:"srlgs,omitempty"`
+	TeMetric                *uint32  `protobuf:"varint,5,opt,name=te_metric,json=teMetric,proto3,oneof" json:"te_metric,omitempty"`
+	Delay                   *uint32  `protobuf:"varint,6,opt,name=delay,proto3,oneof" json:"delay,omitempty"`
+	MinDelay                *uint32  `protobuf:"varint,7,opt,name=min_delay,json=minDelay,proto3,oneof" json:"min_delay,omitempty"`
+	AffinityExtended        bool     `protobuf:"varint,8,opt,name=affinity_extended,json=affinityExtended,proto3" json:"affinity_extended,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
+}
+
+func (x *LsApplicationAttributes) Reset() {
+	*x = LsApplicationAttributes{}
+	mi := &file_api_pola_v1_pola_proto_msgTypes[39]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LsApplicationAttributes) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LsApplicationAttributes) ProtoMessage() {}
+
+func (x *LsApplicationAttributes) ProtoReflect() protoreflect.Message {
+	mi := &file_api_pola_v1_pola_proto_msgTypes[39]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LsApplicationAttributes.ProtoReflect.Descriptor instead.
+func (*LsApplicationAttributes) Descriptor() ([]byte, []int) {
+	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{39}
+}
+
+func (x *LsApplicationAttributes) GetStandardApplications() []byte {
+	if x != nil {
+		return x.StandardApplications
+	}
+	return nil
+}
+
+func (x *LsApplicationAttributes) GetUserDefinedApplications() []byte {
+	if x != nil {
+		return x.UserDefinedApplications
+	}
+	return nil
+}
+
+func (x *LsApplicationAttributes) GetAffinity() []uint32 {
+	if x != nil {
+		return x.Affinity
+	}
+	return nil
+}
+
+func (x *LsApplicationAttributes) GetSrlgs() []uint32 {
+	if x != nil {
+		return x.Srlgs
+	}
+	return nil
+}
+
+func (x *LsApplicationAttributes) GetTeMetric() uint32 {
+	if x != nil && x.TeMetric != nil {
+		return *x.TeMetric
+	}
+	return 0
+}
+
+func (x *LsApplicationAttributes) GetDelay() uint32 {
+	if x != nil && x.Delay != nil {
+		return *x.Delay
+	}
+	return 0
+}
+
+func (x *LsApplicationAttributes) GetMinDelay() uint32 {
+	if x != nil && x.MinDelay != nil {
+		return *x.MinDelay
+	}
+	return 0
+}
+
+func (x *LsApplicationAttributes) GetAffinityExtended() bool {
+	if x != nil {
+		return x.AffinityExtended
+	}
+	return false
+}
+
+// Flexible Algorithm Definition (RFC 9351 §3).
+type LsFlexAlgoDef struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	Algorithm          uint32                 `protobuf:"varint,1,opt,name=algorithm,proto3" json:"algorithm,omitempty"`
+	MetricType         uint32                 `protobuf:"varint,2,opt,name=metric_type,json=metricType,proto3" json:"metric_type,omitempty"`
+	MetricTypeKnown    bool                   `protobuf:"varint,3,opt,name=metric_type_known,json=metricTypeKnown,proto3" json:"metric_type_known,omitempty"`
+	CalcType           uint32                 `protobuf:"varint,4,opt,name=calc_type,json=calcType,proto3" json:"calc_type,omitempty"`
+	Priority           uint32                 `protobuf:"varint,5,opt,name=priority,proto3" json:"priority,omitempty"`
+	ExcludeAnyAffinity []uint32               `protobuf:"varint,6,rep,packed,name=exclude_any_affinity,json=excludeAnyAffinity,proto3" json:"exclude_any_affinity,omitempty"`
+	IncludeAnyAffinity []uint32               `protobuf:"varint,7,rep,packed,name=include_any_affinity,json=includeAnyAffinity,proto3" json:"include_any_affinity,omitempty"`
+	IncludeAllAffinity []uint32               `protobuf:"varint,8,rep,packed,name=include_all_affinity,json=includeAllAffinity,proto3" json:"include_all_affinity,omitempty"`
+	DefinitionFlags    []byte                 `protobuf:"bytes,9,opt,name=definition_flags,json=definitionFlags,proto3" json:"definition_flags,omitempty"`
+	ExcludeSrlg        []uint32               `protobuf:"varint,10,rep,packed,name=exclude_srlg,json=excludeSrlg,proto3" json:"exclude_srlg,omitempty"`
+	// Reasons this definition is unsupported; empty when usable.
+	Unsupported   []string `protobuf:"bytes,11,rep,name=unsupported,proto3" json:"unsupported,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LsFlexAlgoDef) Reset() {
+	*x = LsFlexAlgoDef{}
+	mi := &file_api_pola_v1_pola_proto_msgTypes[40]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LsFlexAlgoDef) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LsFlexAlgoDef) ProtoMessage() {}
+
+func (x *LsFlexAlgoDef) ProtoReflect() protoreflect.Message {
+	mi := &file_api_pola_v1_pola_proto_msgTypes[40]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LsFlexAlgoDef.ProtoReflect.Descriptor instead.
+func (*LsFlexAlgoDef) Descriptor() ([]byte, []int) {
+	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{40}
+}
+
+func (x *LsFlexAlgoDef) GetAlgorithm() uint32 {
+	if x != nil {
+		return x.Algorithm
+	}
+	return 0
+}
+
+func (x *LsFlexAlgoDef) GetMetricType() uint32 {
+	if x != nil {
+		return x.MetricType
+	}
+	return 0
+}
+
+func (x *LsFlexAlgoDef) GetMetricTypeKnown() bool {
+	if x != nil {
+		return x.MetricTypeKnown
+	}
+	return false
+}
+
+func (x *LsFlexAlgoDef) GetCalcType() uint32 {
+	if x != nil {
+		return x.CalcType
+	}
+	return 0
+}
+
+func (x *LsFlexAlgoDef) GetPriority() uint32 {
+	if x != nil {
+		return x.Priority
+	}
+	return 0
+}
+
+func (x *LsFlexAlgoDef) GetExcludeAnyAffinity() []uint32 {
+	if x != nil {
+		return x.ExcludeAnyAffinity
+	}
+	return nil
+}
+
+func (x *LsFlexAlgoDef) GetIncludeAnyAffinity() []uint32 {
+	if x != nil {
+		return x.IncludeAnyAffinity
+	}
+	return nil
+}
+
+func (x *LsFlexAlgoDef) GetIncludeAllAffinity() []uint32 {
+	if x != nil {
+		return x.IncludeAllAffinity
+	}
+	return nil
+}
+
+func (x *LsFlexAlgoDef) GetDefinitionFlags() []byte {
+	if x != nil {
+		return x.DefinitionFlags
+	}
+	return nil
+}
+
+func (x *LsFlexAlgoDef) GetExcludeSrlg() []uint32 {
+	if x != nil {
+		return x.ExcludeSrlg
+	}
+	return nil
+}
+
+func (x *LsFlexAlgoDef) GetUnsupported() []string {
+	if x != nil {
+		return x.Unsupported
+	}
+	return nil
+}
+
 type LsNode struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Asn           uint32                 `protobuf:"varint,1,opt,name=asn,proto3" json:"asn,omitempty"`
-	RouterId      string                 `protobuf:"bytes,2,opt,name=router_id,json=routerId,proto3" json:"router_id,omitempty"`
-	IsisAreaId    string                 `protobuf:"bytes,3,opt,name=isis_area_id,json=isisAreaId,proto3" json:"isis_area_id,omitempty"`
-	Hostname      string                 `protobuf:"bytes,4,opt,name=hostname,proto3" json:"hostname,omitempty"`
-	SrgbBegin     uint32                 `protobuf:"varint,5,opt,name=srgb_begin,json=srgbBegin,proto3" json:"srgb_begin,omitempty"`
-	SrgbEnd       uint32                 `protobuf:"varint,6,opt,name=srgb_end,json=srgbEnd,proto3" json:"srgb_end,omitempty"`
-	Links         []*LsLink              `protobuf:"bytes,7,rep,name=links,proto3" json:"links,omitempty"`
-	Prefixes      []*LsPrefix            `protobuf:"bytes,8,rep,name=prefixes,proto3" json:"prefixes,omitempty"`
-	Srv6Sids      []*LsSrv6SID           `protobuf:"bytes,9,rep,name=srv6_sids,json=srv6Sids,proto3" json:"srv6_sids,omitempty"`
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Asn        uint32                 `protobuf:"varint,1,opt,name=asn,proto3" json:"asn,omitempty"`
+	RouterId   string                 `protobuf:"bytes,2,opt,name=router_id,json=routerId,proto3" json:"router_id,omitempty"`
+	IsisAreaId string                 `protobuf:"bytes,3,opt,name=isis_area_id,json=isisAreaId,proto3" json:"isis_area_id,omitempty"`
+	Hostname   string                 `protobuf:"bytes,4,opt,name=hostname,proto3" json:"hostname,omitempty"`
+	SrgbBegin  uint32                 `protobuf:"varint,5,opt,name=srgb_begin,json=srgbBegin,proto3" json:"srgb_begin,omitempty"`
+	SrgbEnd    uint32                 `protobuf:"varint,6,opt,name=srgb_end,json=srgbEnd,proto3" json:"srgb_end,omitempty"`
+	Links      []*LsLink              `protobuf:"bytes,7,rep,name=links,proto3" json:"links,omitempty"`
+	Prefixes   []*LsPrefix            `protobuf:"bytes,8,rep,name=prefixes,proto3" json:"prefixes,omitempty"`
+	Srv6Sids   []*LsSrv6SID           `protobuf:"bytes,9,rep,name=srv6_sids,json=srv6Sids,proto3" json:"srv6_sids,omitempty"`
+	// SR-Algorithm TLV (RFC 9085 §2.1.2).
+	SrAlgorithms  []uint32         `protobuf:"varint,10,rep,packed,name=sr_algorithms,json=srAlgorithms,proto3" json:"sr_algorithms,omitempty"`
+	FlexAlgoDefs  []*LsFlexAlgoDef `protobuf:"bytes,11,rep,name=flex_algo_defs,json=flexAlgoDefs,proto3" json:"flex_algo_defs,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *LsNode) Reset() {
 	*x = LsNode{}
-	mi := &file_api_pola_v1_pola_proto_msgTypes[38]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3217,7 +3567,7 @@ func (x *LsNode) String() string {
 func (*LsNode) ProtoMessage() {}
 
 func (x *LsNode) ProtoReflect() protoreflect.Message {
-	mi := &file_api_pola_v1_pola_proto_msgTypes[38]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3230,7 +3580,7 @@ func (x *LsNode) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LsNode.ProtoReflect.Descriptor instead.
 func (*LsNode) Descriptor() ([]byte, []int) {
-	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{38}
+	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *LsNode) GetAsn() uint32 {
@@ -3296,6 +3646,20 @@ func (x *LsNode) GetSrv6Sids() []*LsSrv6SID {
 	return nil
 }
 
+func (x *LsNode) GetSrAlgorithms() []uint32 {
+	if x != nil {
+		return x.SrAlgorithms
+	}
+	return nil
+}
+
+func (x *LsNode) GetFlexAlgoDefs() []*LsFlexAlgoDef {
+	if x != nil {
+		return x.FlexAlgoDefs
+	}
+	return nil
+}
+
 type GetSessionListRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	PeerAddr      []byte                 `protobuf:"bytes,1,opt,name=peer_addr,json=peerAddr,proto3" json:"peer_addr,omitempty"`              // Empty selects every session.
@@ -3306,7 +3670,7 @@ type GetSessionListRequest struct {
 
 func (x *GetSessionListRequest) Reset() {
 	*x = GetSessionListRequest{}
-	mi := &file_api_pola_v1_pola_proto_msgTypes[39]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3318,7 +3682,7 @@ func (x *GetSessionListRequest) String() string {
 func (*GetSessionListRequest) ProtoMessage() {}
 
 func (x *GetSessionListRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_pola_v1_pola_proto_msgTypes[39]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3331,7 +3695,7 @@ func (x *GetSessionListRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSessionListRequest.ProtoReflect.Descriptor instead.
 func (*GetSessionListRequest) Descriptor() ([]byte, []int) {
-	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{39}
+	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *GetSessionListRequest) GetPeerAddr() []byte {
@@ -3357,7 +3721,7 @@ type GetSessionListResponse struct {
 
 func (x *GetSessionListResponse) Reset() {
 	*x = GetSessionListResponse{}
-	mi := &file_api_pola_v1_pola_proto_msgTypes[40]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3369,7 +3733,7 @@ func (x *GetSessionListResponse) String() string {
 func (*GetSessionListResponse) ProtoMessage() {}
 
 func (x *GetSessionListResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_pola_v1_pola_proto_msgTypes[40]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3382,7 +3746,7 @@ func (x *GetSessionListResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSessionListResponse.ProtoReflect.Descriptor instead.
 func (*GetSessionListResponse) Descriptor() ([]byte, []int) {
-	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{40}
+	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *GetSessionListResponse) GetSessions() []*Session {
@@ -3401,7 +3765,7 @@ type GetSRPolicyListRequest struct {
 
 func (x *GetSRPolicyListRequest) Reset() {
 	*x = GetSRPolicyListRequest{}
-	mi := &file_api_pola_v1_pola_proto_msgTypes[41]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3413,7 +3777,7 @@ func (x *GetSRPolicyListRequest) String() string {
 func (*GetSRPolicyListRequest) ProtoMessage() {}
 
 func (x *GetSRPolicyListRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_pola_v1_pola_proto_msgTypes[41]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3426,7 +3790,7 @@ func (x *GetSRPolicyListRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSRPolicyListRequest.ProtoReflect.Descriptor instead.
 func (*GetSRPolicyListRequest) Descriptor() ([]byte, []int) {
-	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{41}
+	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *GetSRPolicyListRequest) GetPeerAddr() []byte {
@@ -3445,7 +3809,7 @@ type GetSRPolicyListResponse struct {
 
 func (x *GetSRPolicyListResponse) Reset() {
 	*x = GetSRPolicyListResponse{}
-	mi := &file_api_pola_v1_pola_proto_msgTypes[42]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3457,7 +3821,7 @@ func (x *GetSRPolicyListResponse) String() string {
 func (*GetSRPolicyListResponse) ProtoMessage() {}
 
 func (x *GetSRPolicyListResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_pola_v1_pola_proto_msgTypes[42]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3470,7 +3834,7 @@ func (x *GetSRPolicyListResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSRPolicyListResponse.ProtoReflect.Descriptor instead.
 func (*GetSRPolicyListResponse) Descriptor() ([]byte, []int) {
-	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{42}
+	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *GetSRPolicyListResponse) GetSessions() []*SRPolicySession {
@@ -3488,7 +3852,7 @@ type GetTEDRequest struct {
 
 func (x *GetTEDRequest) Reset() {
 	*x = GetTEDRequest{}
-	mi := &file_api_pola_v1_pola_proto_msgTypes[43]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3500,7 +3864,7 @@ func (x *GetTEDRequest) String() string {
 func (*GetTEDRequest) ProtoMessage() {}
 
 func (x *GetTEDRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_pola_v1_pola_proto_msgTypes[43]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3513,7 +3877,7 @@ func (x *GetTEDRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTEDRequest.ProtoReflect.Descriptor instead.
 func (*GetTEDRequest) Descriptor() ([]byte, []int) {
-	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{43}
+	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{46}
 }
 
 type GetTEDResponse struct {
@@ -3526,7 +3890,7 @@ type GetTEDResponse struct {
 
 func (x *GetTEDResponse) Reset() {
 	*x = GetTEDResponse{}
-	mi := &file_api_pola_v1_pola_proto_msgTypes[44]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3538,7 +3902,7 @@ func (x *GetTEDResponse) String() string {
 func (*GetTEDResponse) ProtoMessage() {}
 
 func (x *GetTEDResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_pola_v1_pola_proto_msgTypes[44]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3551,7 +3915,7 @@ func (x *GetTEDResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTEDResponse.ProtoReflect.Descriptor instead.
 func (*GetTEDResponse) Descriptor() ([]byte, []int) {
-	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{44}
+	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *GetTEDResponse) GetEnabled() bool {
@@ -3577,7 +3941,7 @@ type DeleteSessionRequest struct {
 
 func (x *DeleteSessionRequest) Reset() {
 	*x = DeleteSessionRequest{}
-	mi := &file_api_pola_v1_pola_proto_msgTypes[45]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3589,7 +3953,7 @@ func (x *DeleteSessionRequest) String() string {
 func (*DeleteSessionRequest) ProtoMessage() {}
 
 func (x *DeleteSessionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_pola_v1_pola_proto_msgTypes[45]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3602,7 +3966,7 @@ func (x *DeleteSessionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteSessionRequest.ProtoReflect.Descriptor instead.
 func (*DeleteSessionRequest) Descriptor() ([]byte, []int) {
-	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{45}
+	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *DeleteSessionRequest) GetPeerAddr() []byte {
@@ -3620,7 +3984,7 @@ type DeleteSessionResponse struct {
 
 func (x *DeleteSessionResponse) Reset() {
 	*x = DeleteSessionResponse{}
-	mi := &file_api_pola_v1_pola_proto_msgTypes[46]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3632,7 +3996,7 @@ func (x *DeleteSessionResponse) String() string {
 func (*DeleteSessionResponse) ProtoMessage() {}
 
 func (x *DeleteSessionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_pola_v1_pola_proto_msgTypes[46]
+	mi := &file_api_pola_v1_pola_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3645,7 +4009,7 @@ func (x *DeleteSessionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteSessionResponse.ProtoReflect.Descriptor instead.
 func (*DeleteSessionResponse) Descriptor() ([]byte, []int) {
-	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{46}
+	return file_api_pola_v1_pola_proto_rawDescGZIP(), []int{49}
 }
 
 var File_api_pola_v1_pola_proto protoreflect.FileDescriptor
@@ -3671,13 +4035,14 @@ const file_api_pola_v1_pola_proto_rawDesc = "" +
 	"\x10_remote_iface_id\"9\n" +
 	"\bWaypoint\x12\x1b\n" +
 	"\trouter_id\x18\x01 \x01(\tR\brouterId\x12\x10\n" +
-	"\x03sid\x18\x02 \x01(\tR\x03sid\"\xef\x01\n" +
+	"\x03sid\x18\x02 \x01(\tR\x03sid\"\x8d\x02\n" +
 	"\vDynamicPath\x12/\n" +
 	"\x06metric\x18\x01 \x01(\x0e2\x17.api.pola.v1.MetricTypeR\x06metric\x125\n" +
 	"\n" +
 	"data_plane\x18\x02 \x01(\x0e2\x16.api.pola.v1.DataPlaneR\tdataPlane\x12C\n" +
 	"\x0funderlay_family\x18\x03 \x01(\x0e2\x1a.api.pola.v1.AddressFamilyR\x0eunderlayFamily\x123\n" +
-	"\twaypoints\x18\x04 \x03(\v2\x15.api.pola.v1.WaypointR\twaypoints\"G\n" +
+	"\twaypoints\x18\x04 \x03(\v2\x15.api.pola.v1.WaypointR\twaypoints\x12\x1c\n" +
+	"\talgorithm\x18\x05 \x01(\rR\talgorithm\"G\n" +
 	"\fExplicitPath\x127\n" +
 	"\fsegment_list\x18\x01 \x03(\v2\x14.api.pola.v1.SegmentR\vsegmentList\"\xba\x01\n" +
 	"\rCandidatePath\x12#\n" +
@@ -3847,12 +4212,14 @@ const file_api_pola_v1_pola_proto_rawDesc = "" +
 	"\x04sids\x18\x01 \x03(\v2\x10.api.pola.v1.SIDR\x04sids\x12J\n" +
 	"\x11endpoint_behavior\x18\x02 \x01(\v2\x1d.api.pola.v1.EndpointBehaviorR\x10endpointBehavior\x12>\n" +
 	"\rsid_structure\x18\x03 \x01(\v2\x19.api.pola.v1.SidStructureR\fsidStructure\x12>\n" +
-	"\x0emulti_topo_ids\x18\x04 \x03(\v2\x18.api.pola.v1.MultiTopoIDR\fmultiTopoIds\"R\n" +
+	"\x0emulti_topo_ids\x18\x04 \x03(\v2\x18.api.pola.v1.MultiTopoIDR\fmultiTopoIds\"W\n" +
+	"\vLsPrefixSID\x12\x1c\n" +
+	"\talgorithm\x18\x01 \x01(\rR\talgorithm\x12\x14\n" +
+	"\x05index\x18\x02 \x01(\rR\x05index\x12\x14\n" +
+	"\x05flags\x18\x03 \x01(\rR\x05flags\"a\n" +
 	"\bLsPrefix\x12\x16\n" +
-	"\x06prefix\x18\x01 \x01(\tR\x06prefix\x12 \n" +
-	"\tsid_index\x18\x02 \x01(\rH\x00R\bsidIndex\x88\x01\x01B\f\n" +
-	"\n" +
-	"_sid_index\"K\n" +
+	"\x06prefix\x18\x01 \x01(\tR\x06prefix\x12,\n" +
+	"\x04sids\x18\x03 \x03(\v2\x18.api.pola.v1.LsPrefixSIDR\x04sidsJ\x04\b\x02\x10\x03R\tsid_index\"K\n" +
 	"\x06Metric\x12+\n" +
 	"\x04type\x18\x01 \x01(\x0e2\x17.api.pola.v1.MetricTypeR\x04type\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\rR\x05value\"\xdd\x01\n" +
@@ -3870,15 +4237,50 @@ const file_api_pola_v1_pola_proto_rawDesc = "" +
 	"\r_interface_id\"N\n" +
 	"\x06AdjSid\x122\n" +
 	"\x06family\x18\x01 \x01(\x0e2\x1a.api.pola.v1.AddressFamilyR\x06family\x12\x10\n" +
-	"\x03sid\x18\x02 \x01(\rR\x03sid\"\xfe\x02\n" +
+	"\x03sid\x18\x02 \x01(\rR\x03sid\"\xc8\x04\n" +
 	"\x06LsLink\x121\n" +
 	"\x05local\x18\x01 \x01(\v2\x1b.api.pola.v1.LsLinkEndpointR\x05local\x123\n" +
 	"\x06remote\x18\x02 \x01(\v2\x1b.api.pola.v1.LsLinkEndpointR\x06remote\x12-\n" +
 	"\ametrics\x18\x03 \x03(\v2\x13.api.pola.v1.MetricR\ametrics\x12.\n" +
 	"\badj_sids\x18\x04 \x03(\v2\x13.api.pola.v1.AdjSidR\aadjSids\x12?\n" +
-	"\x0fsrv6_end_x_sids\x18\x05 \x03(\v2\x18.api.pola.v1.Srv6EndXSIDR\fsrv6EndXSidsJ\x04\b\x06\x10\n" +
+	"\x0fsrv6_end_x_sids\x18\x05 \x03(\v2\x18.api.pola.v1.Srv6EndXSIDR\fsrv6EndXSids\x12\x1f\n" +
+	"\vadmin_group\x18\n" +
+	" \x01(\rR\n" +
+	"adminGroup\x120\n" +
+	"\x14extended_admin_group\x18\v \x03(\rR\x12extendedAdminGroup\x12\x14\n" +
+	"\x05srlgs\x18\f \x03(\rR\x05srlgs\x128\n" +
+	"\x04asla\x18\r \x03(\v2$.api.pola.v1.LsApplicationAttributesR\x04asla\x12%\n" +
+	"\x0easla_malformed\x18\x0e \x01(\bR\raslaMalformedJ\x04\b\x06\x10\n" +
 	"R\x0flocal_router_idR\tlocal_asnR\blocal_ipR\x10remote_router_idR\n" +
-	"remote_asnR\tremote_ipR\aadj_sidR\x0esrv6_end_x_sid\"\xc2\x02\n" +
+	"remote_asnR\tremote_ipR\aadj_sidR\x0esrv6_end_x_sid\"\xee\x02\n" +
+	"\x17LsApplicationAttributes\x123\n" +
+	"\x15standard_applications\x18\x01 \x01(\fR\x14standardApplications\x12:\n" +
+	"\x19user_defined_applications\x18\x02 \x01(\fR\x17userDefinedApplications\x12\x1a\n" +
+	"\baffinity\x18\x03 \x03(\rR\baffinity\x12\x14\n" +
+	"\x05srlgs\x18\x04 \x03(\rR\x05srlgs\x12 \n" +
+	"\tte_metric\x18\x05 \x01(\rH\x00R\bteMetric\x88\x01\x01\x12\x19\n" +
+	"\x05delay\x18\x06 \x01(\rH\x01R\x05delay\x88\x01\x01\x12 \n" +
+	"\tmin_delay\x18\a \x01(\rH\x02R\bminDelay\x88\x01\x01\x12+\n" +
+	"\x11affinity_extended\x18\b \x01(\bR\x10affinityExtendedB\f\n" +
+	"\n" +
+	"_te_metricB\b\n" +
+	"\x06_delayB\f\n" +
+	"\n" +
+	"_min_delay\"\xb9\x03\n" +
+	"\rLsFlexAlgoDef\x12\x1c\n" +
+	"\talgorithm\x18\x01 \x01(\rR\talgorithm\x12\x1f\n" +
+	"\vmetric_type\x18\x02 \x01(\rR\n" +
+	"metricType\x12*\n" +
+	"\x11metric_type_known\x18\x03 \x01(\bR\x0fmetricTypeKnown\x12\x1b\n" +
+	"\tcalc_type\x18\x04 \x01(\rR\bcalcType\x12\x1a\n" +
+	"\bpriority\x18\x05 \x01(\rR\bpriority\x120\n" +
+	"\x14exclude_any_affinity\x18\x06 \x03(\rR\x12excludeAnyAffinity\x120\n" +
+	"\x14include_any_affinity\x18\a \x03(\rR\x12includeAnyAffinity\x120\n" +
+	"\x14include_all_affinity\x18\b \x03(\rR\x12includeAllAffinity\x12)\n" +
+	"\x10definition_flags\x18\t \x01(\fR\x0fdefinitionFlags\x12!\n" +
+	"\fexclude_srlg\x18\n" +
+	" \x03(\rR\vexcludeSrlg\x12 \n" +
+	"\vunsupported\x18\v \x03(\tR\vunsupported\"\xa9\x03\n" +
 	"\x06LsNode\x12\x10\n" +
 	"\x03asn\x18\x01 \x01(\rR\x03asn\x12\x1b\n" +
 	"\trouter_id\x18\x02 \x01(\tR\brouterId\x12 \n" +
@@ -3890,7 +4292,10 @@ const file_api_pola_v1_pola_proto_rawDesc = "" +
 	"\bsrgb_end\x18\x06 \x01(\rR\asrgbEnd\x12)\n" +
 	"\x05links\x18\a \x03(\v2\x13.api.pola.v1.LsLinkR\x05links\x121\n" +
 	"\bprefixes\x18\b \x03(\v2\x15.api.pola.v1.LsPrefixR\bprefixes\x123\n" +
-	"\tsrv6_sids\x18\t \x03(\v2\x16.api.pola.v1.LsSrv6SIDR\bsrv6Sids\"Y\n" +
+	"\tsrv6_sids\x18\t \x03(\v2\x16.api.pola.v1.LsSrv6SIDR\bsrv6Sids\x12#\n" +
+	"\rsr_algorithms\x18\n" +
+	" \x03(\rR\fsrAlgorithms\x12@\n" +
+	"\x0eflex_algo_defs\x18\v \x03(\v2\x1a.api.pola.v1.LsFlexAlgoDefR\fflexAlgoDefs\"Y\n" +
 	"\x15GetSessionListRequest\x12\x1b\n" +
 	"\tpeer_addr\x18\x01 \x01(\fR\bpeerAddr\x12#\n" +
 	"\rinclude_stats\x18\x02 \x01(\bR\fincludeStats\"J\n" +
@@ -3952,14 +4357,15 @@ const file_api_pola_v1_pola_proto_rawDesc = "" +
 	"\x1dLSP_DB_SYNC_STATE_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19LSP_DB_SYNC_STATE_PENDING\x10\x01\x12\x1d\n" +
 	"\x19LSP_DB_SYNC_STATE_ONGOING\x10\x02\x12\x1e\n" +
-	"\x1aLSP_DB_SYNC_STATE_FINISHED\x10\x03*\x83\x01\n" +
+	"\x1aLSP_DB_SYNC_STATE_FINISHED\x10\x03*\x9e\x01\n" +
 	"\n" +
 	"MetricType\x12\x1b\n" +
 	"\x17METRIC_TYPE_UNSPECIFIED\x10\x00\x12\x13\n" +
 	"\x0fMETRIC_TYPE_IGP\x10\x01\x12\x12\n" +
 	"\x0eMETRIC_TYPE_TE\x10\x02\x12\x15\n" +
 	"\x11METRIC_TYPE_DELAY\x10\x03\x12\x18\n" +
-	"\x14METRIC_TYPE_HOPCOUNT\x10\x042\x96\x04\n" +
+	"\x14METRIC_TYPE_HOPCOUNT\x10\x04\x12\x19\n" +
+	"\x15METRIC_TYPE_MIN_DELAY\x10\x052\x96\x04\n" +
 	"\n" +
 	"PCEService\x12Y\n" +
 	"\x0eCreateSRPolicy\x12\".api.pola.v1.CreateSRPolicyRequest\x1a#.api.pola.v1.CreateSRPolicyResponse\x12Y\n" +
@@ -3982,7 +4388,7 @@ func file_api_pola_v1_pola_proto_rawDescGZIP() []byte {
 }
 
 var file_api_pola_v1_pola_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
-var file_api_pola_v1_pola_proto_msgTypes = make([]protoimpl.MessageInfo, 47)
+var file_api_pola_v1_pola_proto_msgTypes = make([]protoimpl.MessageInfo, 50)
 var file_api_pola_v1_pola_proto_goTypes = []any{
 	(AddressFamily)(0),                  // 0: api.pola.v1.AddressFamily
 	(DataPlane)(0),                      // 1: api.pola.v1.DataPlane
@@ -4025,21 +4431,24 @@ var file_api_pola_v1_pola_proto_goTypes = []any{
 	(*SID)(nil),                         // 38: api.pola.v1.SID
 	(*MultiTopoID)(nil),                 // 39: api.pola.v1.MultiTopoID
 	(*LsSrv6SID)(nil),                   // 40: api.pola.v1.LsSrv6SID
-	(*LsPrefix)(nil),                    // 41: api.pola.v1.LsPrefix
-	(*Metric)(nil),                      // 42: api.pola.v1.Metric
-	(*Srv6EndXSID)(nil),                 // 43: api.pola.v1.Srv6EndXSID
-	(*LsLinkEndpoint)(nil),              // 44: api.pola.v1.LsLinkEndpoint
-	(*AdjSid)(nil),                      // 45: api.pola.v1.AdjSid
-	(*LsLink)(nil),                      // 46: api.pola.v1.LsLink
-	(*LsNode)(nil),                      // 47: api.pola.v1.LsNode
-	(*GetSessionListRequest)(nil),       // 48: api.pola.v1.GetSessionListRequest
-	(*GetSessionListResponse)(nil),      // 49: api.pola.v1.GetSessionListResponse
-	(*GetSRPolicyListRequest)(nil),      // 50: api.pola.v1.GetSRPolicyListRequest
-	(*GetSRPolicyListResponse)(nil),     // 51: api.pola.v1.GetSRPolicyListResponse
-	(*GetTEDRequest)(nil),               // 52: api.pola.v1.GetTEDRequest
-	(*GetTEDResponse)(nil),              // 53: api.pola.v1.GetTEDResponse
-	(*DeleteSessionRequest)(nil),        // 54: api.pola.v1.DeleteSessionRequest
-	(*DeleteSessionResponse)(nil),       // 55: api.pola.v1.DeleteSessionResponse
+	(*LsPrefixSID)(nil),                 // 41: api.pola.v1.LsPrefixSID
+	(*LsPrefix)(nil),                    // 42: api.pola.v1.LsPrefix
+	(*Metric)(nil),                      // 43: api.pola.v1.Metric
+	(*Srv6EndXSID)(nil),                 // 44: api.pola.v1.Srv6EndXSID
+	(*LsLinkEndpoint)(nil),              // 45: api.pola.v1.LsLinkEndpoint
+	(*AdjSid)(nil),                      // 46: api.pola.v1.AdjSid
+	(*LsLink)(nil),                      // 47: api.pola.v1.LsLink
+	(*LsApplicationAttributes)(nil),     // 48: api.pola.v1.LsApplicationAttributes
+	(*LsFlexAlgoDef)(nil),               // 49: api.pola.v1.LsFlexAlgoDef
+	(*LsNode)(nil),                      // 50: api.pola.v1.LsNode
+	(*GetSessionListRequest)(nil),       // 51: api.pola.v1.GetSessionListRequest
+	(*GetSessionListResponse)(nil),      // 52: api.pola.v1.GetSessionListResponse
+	(*GetSRPolicyListRequest)(nil),      // 53: api.pola.v1.GetSRPolicyListRequest
+	(*GetSRPolicyListResponse)(nil),     // 54: api.pola.v1.GetSRPolicyListResponse
+	(*GetTEDRequest)(nil),               // 55: api.pola.v1.GetTEDRequest
+	(*GetTEDResponse)(nil),              // 56: api.pola.v1.GetTEDResponse
+	(*DeleteSessionRequest)(nil),        // 57: api.pola.v1.DeleteSessionRequest
+	(*DeleteSessionResponse)(nil),       // 58: api.pola.v1.DeleteSessionResponse
 }
 var file_api_pola_v1_pola_proto_depIdxs = []int32{
 	1,  // 0: api.pola.v1.Segment.data_plane:type_name -> api.pola.v1.DataPlane
@@ -4095,39 +4504,42 @@ var file_api_pola_v1_pola_proto_depIdxs = []int32{
 	36, // 50: api.pola.v1.LsSrv6SID.endpoint_behavior:type_name -> api.pola.v1.EndpointBehavior
 	37, // 51: api.pola.v1.LsSrv6SID.sid_structure:type_name -> api.pola.v1.SidStructure
 	39, // 52: api.pola.v1.LsSrv6SID.multi_topo_ids:type_name -> api.pola.v1.MultiTopoID
-	8,  // 53: api.pola.v1.Metric.type:type_name -> api.pola.v1.MetricType
-	38, // 54: api.pola.v1.Srv6EndXSID.sids:type_name -> api.pola.v1.SID
-	37, // 55: api.pola.v1.Srv6EndXSID.sid_structure:type_name -> api.pola.v1.SidStructure
-	36, // 56: api.pola.v1.Srv6EndXSID.endpoint_behavior:type_name -> api.pola.v1.EndpointBehavior
-	0,  // 57: api.pola.v1.AdjSid.family:type_name -> api.pola.v1.AddressFamily
-	44, // 58: api.pola.v1.LsLink.local:type_name -> api.pola.v1.LsLinkEndpoint
-	44, // 59: api.pola.v1.LsLink.remote:type_name -> api.pola.v1.LsLinkEndpoint
-	42, // 60: api.pola.v1.LsLink.metrics:type_name -> api.pola.v1.Metric
-	45, // 61: api.pola.v1.LsLink.adj_sids:type_name -> api.pola.v1.AdjSid
-	43, // 62: api.pola.v1.LsLink.srv6_end_x_sids:type_name -> api.pola.v1.Srv6EndXSID
-	46, // 63: api.pola.v1.LsNode.links:type_name -> api.pola.v1.LsLink
-	41, // 64: api.pola.v1.LsNode.prefixes:type_name -> api.pola.v1.LsPrefix
-	40, // 65: api.pola.v1.LsNode.srv6_sids:type_name -> api.pola.v1.LsSrv6SID
-	34, // 66: api.pola.v1.GetSessionListResponse.sessions:type_name -> api.pola.v1.Session
-	35, // 67: api.pola.v1.GetSRPolicyListResponse.sessions:type_name -> api.pola.v1.SRPolicySession
-	47, // 68: api.pola.v1.GetTEDResponse.nodes:type_name -> api.pola.v1.LsNode
-	15, // 69: api.pola.v1.PCEService.CreateSRPolicy:input_type -> api.pola.v1.CreateSRPolicyRequest
-	17, // 70: api.pola.v1.PCEService.DeleteSRPolicy:input_type -> api.pola.v1.DeleteSRPolicyRequest
-	48, // 71: api.pola.v1.PCEService.GetSessionList:input_type -> api.pola.v1.GetSessionListRequest
-	50, // 72: api.pola.v1.PCEService.GetSRPolicyList:input_type -> api.pola.v1.GetSRPolicyListRequest
-	52, // 73: api.pola.v1.PCEService.GetTED:input_type -> api.pola.v1.GetTEDRequest
-	54, // 74: api.pola.v1.PCEService.DeleteSession:input_type -> api.pola.v1.DeleteSessionRequest
-	16, // 75: api.pola.v1.PCEService.CreateSRPolicy:output_type -> api.pola.v1.CreateSRPolicyResponse
-	18, // 76: api.pola.v1.PCEService.DeleteSRPolicy:output_type -> api.pola.v1.DeleteSRPolicyResponse
-	49, // 77: api.pola.v1.PCEService.GetSessionList:output_type -> api.pola.v1.GetSessionListResponse
-	51, // 78: api.pola.v1.PCEService.GetSRPolicyList:output_type -> api.pola.v1.GetSRPolicyListResponse
-	53, // 79: api.pola.v1.PCEService.GetTED:output_type -> api.pola.v1.GetTEDResponse
-	55, // 80: api.pola.v1.PCEService.DeleteSession:output_type -> api.pola.v1.DeleteSessionResponse
-	75, // [75:81] is the sub-list for method output_type
-	69, // [69:75] is the sub-list for method input_type
-	69, // [69:69] is the sub-list for extension type_name
-	69, // [69:69] is the sub-list for extension extendee
-	0,  // [0:69] is the sub-list for field type_name
+	41, // 53: api.pola.v1.LsPrefix.sids:type_name -> api.pola.v1.LsPrefixSID
+	8,  // 54: api.pola.v1.Metric.type:type_name -> api.pola.v1.MetricType
+	38, // 55: api.pola.v1.Srv6EndXSID.sids:type_name -> api.pola.v1.SID
+	37, // 56: api.pola.v1.Srv6EndXSID.sid_structure:type_name -> api.pola.v1.SidStructure
+	36, // 57: api.pola.v1.Srv6EndXSID.endpoint_behavior:type_name -> api.pola.v1.EndpointBehavior
+	0,  // 58: api.pola.v1.AdjSid.family:type_name -> api.pola.v1.AddressFamily
+	45, // 59: api.pola.v1.LsLink.local:type_name -> api.pola.v1.LsLinkEndpoint
+	45, // 60: api.pola.v1.LsLink.remote:type_name -> api.pola.v1.LsLinkEndpoint
+	43, // 61: api.pola.v1.LsLink.metrics:type_name -> api.pola.v1.Metric
+	46, // 62: api.pola.v1.LsLink.adj_sids:type_name -> api.pola.v1.AdjSid
+	44, // 63: api.pola.v1.LsLink.srv6_end_x_sids:type_name -> api.pola.v1.Srv6EndXSID
+	48, // 64: api.pola.v1.LsLink.asla:type_name -> api.pola.v1.LsApplicationAttributes
+	47, // 65: api.pola.v1.LsNode.links:type_name -> api.pola.v1.LsLink
+	42, // 66: api.pola.v1.LsNode.prefixes:type_name -> api.pola.v1.LsPrefix
+	40, // 67: api.pola.v1.LsNode.srv6_sids:type_name -> api.pola.v1.LsSrv6SID
+	49, // 68: api.pola.v1.LsNode.flex_algo_defs:type_name -> api.pola.v1.LsFlexAlgoDef
+	34, // 69: api.pola.v1.GetSessionListResponse.sessions:type_name -> api.pola.v1.Session
+	35, // 70: api.pola.v1.GetSRPolicyListResponse.sessions:type_name -> api.pola.v1.SRPolicySession
+	50, // 71: api.pola.v1.GetTEDResponse.nodes:type_name -> api.pola.v1.LsNode
+	15, // 72: api.pola.v1.PCEService.CreateSRPolicy:input_type -> api.pola.v1.CreateSRPolicyRequest
+	17, // 73: api.pola.v1.PCEService.DeleteSRPolicy:input_type -> api.pola.v1.DeleteSRPolicyRequest
+	51, // 74: api.pola.v1.PCEService.GetSessionList:input_type -> api.pola.v1.GetSessionListRequest
+	53, // 75: api.pola.v1.PCEService.GetSRPolicyList:input_type -> api.pola.v1.GetSRPolicyListRequest
+	55, // 76: api.pola.v1.PCEService.GetTED:input_type -> api.pola.v1.GetTEDRequest
+	57, // 77: api.pola.v1.PCEService.DeleteSession:input_type -> api.pola.v1.DeleteSessionRequest
+	16, // 78: api.pola.v1.PCEService.CreateSRPolicy:output_type -> api.pola.v1.CreateSRPolicyResponse
+	18, // 79: api.pola.v1.PCEService.DeleteSRPolicy:output_type -> api.pola.v1.DeleteSRPolicyResponse
+	52, // 80: api.pola.v1.PCEService.GetSessionList:output_type -> api.pola.v1.GetSessionListResponse
+	54, // 81: api.pola.v1.PCEService.GetSRPolicyList:output_type -> api.pola.v1.GetSRPolicyListResponse
+	56, // 82: api.pola.v1.PCEService.GetTED:output_type -> api.pola.v1.GetTEDResponse
+	58, // 83: api.pola.v1.PCEService.DeleteSession:output_type -> api.pola.v1.DeleteSessionResponse
+	78, // [78:84] is the sub-list for method output_type
+	72, // [72:78] is the sub-list for method input_type
+	72, // [72:72] is the sub-list for extension type_name
+	72, // [72:72] is the sub-list for extension extendee
+	0,  // [0:72] is the sub-list for field type_name
 }
 
 func init() { file_api_pola_v1_pola_proto_init() }
@@ -4154,15 +4566,15 @@ func file_api_pola_v1_pola_proto_init() {
 		(*Capability_Unknown)(nil),
 	}
 	file_api_pola_v1_pola_proto_msgTypes[25].OneofWrappers = []any{}
-	file_api_pola_v1_pola_proto_msgTypes[32].OneofWrappers = []any{}
-	file_api_pola_v1_pola_proto_msgTypes[35].OneofWrappers = []any{}
+	file_api_pola_v1_pola_proto_msgTypes[36].OneofWrappers = []any{}
+	file_api_pola_v1_pola_proto_msgTypes[39].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_pola_v1_pola_proto_rawDesc), len(file_api_pola_v1_pola_proto_rawDesc)),
 			NumEnums:      9,
-			NumMessages:   47,
+			NumMessages:   50,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

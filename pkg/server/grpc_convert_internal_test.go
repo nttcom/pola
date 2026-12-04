@@ -249,6 +249,77 @@ func TestBuildLsLink_LinkIPs(t *testing.T) {
 	}
 }
 
+func TestBuildLsLink_FlexAlgoAttributes(t *testing.T) {
+	t.Parallel()
+
+	localNode := table.NewLsNode(65000, testRouterID1)
+	remoteNode := table.NewLsNode(65000, testRouterID2)
+
+	link := table.NewLsLink(localNode, remoteNode)
+	link.AdminGroup = 0b0101
+	link.ExtendedAdminGroup = []uint32{0b1010, 0b0001}
+	link.SRLGs = []uint32{100, 200}
+
+	got := buildLsLink(link)
+	assert.Equal(t, uint32(0b0101), got.GetAdminGroup())
+	assert.Equal(t, []uint32{0b1010, 0b0001}, got.GetExtendedAdminGroup())
+	assert.Equal(t, []uint32{100, 200}, got.GetSrlgs())
+}
+
+func TestConvertLsNode_FlexAlgoAttributes(t *testing.T) {
+	t.Parallel()
+
+	node := table.NewLsNode(65000, testRouterID1)
+	node.SRAlgorithms = []table.Algorithm{0, 128}
+	node.FlexAlgoDefs = map[table.Algorithm]*table.FlexAlgoDefinition{
+		128: {
+			Algorithm:       128,
+			MetricType:      1,
+			MetricTypeKnown: true,
+			Priority:        100,
+			ExcludeAny:      table.Affinity{1},
+			IncludeAny:      table.Affinity{2},
+			IncludeAll:      table.Affinity{3},
+			Flags:           []byte{0x80},
+			ExcludeSRLG:     []uint32{5},
+		},
+	}
+
+	got := convertLsNode(node, logger.NewNop())
+	require.NotNil(t, got)
+	assert.Equal(t, []uint32{0, 128}, got.GetSrAlgorithms())
+	require.Len(t, got.GetFlexAlgoDefs(), 1)
+
+	fad := got.GetFlexAlgoDefs()[0]
+	assert.Equal(t, uint32(128), fad.GetAlgorithm())
+	assert.Equal(t, uint32(1), fad.GetMetricType())
+	assert.True(t, fad.GetMetricTypeKnown())
+	assert.Equal(t, uint32(100), fad.GetPriority())
+	assert.Equal(t, []uint32{1}, fad.GetExcludeAnyAffinity())
+	assert.Equal(t, []uint32{2}, fad.GetIncludeAnyAffinity())
+	assert.Equal(t, []uint32{3}, fad.GetIncludeAllAffinity())
+	assert.Equal(t, []byte{0x80}, fad.GetDefinitionFlags())
+	assert.Equal(t, []uint32{5}, fad.GetExcludeSrlg())
+}
+
+func TestToPBMetricType_MinDelay(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, pb.MetricType_METRIC_TYPE_MIN_DELAY, toPBMetricType(table.MinDelayMetric))
+}
+
+func TestToPBCandidatePath_Algorithm(t *testing.T) {
+	t.Parallel()
+
+	cp := table.CandidatePath{Dynamic: &table.DynamicPath{
+		Plane: table.Plane{Family: table.AFIPv4, DataPlane: table.DPSRMPLS, Algorithm: 128},
+	}}
+
+	got := toPBCandidatePath(cp)
+	require.NotNil(t, got.GetDynamic())
+	assert.Equal(t, uint32(128), got.GetDynamic().GetAlgorithm())
+}
+
 func TestToPBAddressFamily(t *testing.T) {
 	t.Parallel()
 
@@ -448,4 +519,29 @@ func TestBuildCapability_SRPolicyCapabilityReportedByTLVType(t *testing.T) {
 	assert.Equal(t, pb.CapabilityType_CAPABILITY_TYPE_UNKNOWN, c.GetType())
 	require.NotNil(t, c.GetUnknown())
 	assert.Equal(t, uint32(pcep.TLVSRPolicyCapability), c.GetUnknown().GetTlvType())
+}
+
+func TestBuildLsLink_ASLA(t *testing.T) {
+	t.Parallel()
+
+	te := uint32(0)
+	link := table.NewLsLink(table.NewLsNode(65000, testRouterID1), table.NewLsNode(65000, testRouterID2))
+	link.ASLAMalformed = true
+	link.ASLA = []*table.ASLA{nil, {
+		Applications: table.ApplicationMask{Standard: []byte{0x10, 0, 0, 0}, UserDefined: []byte{0x80, 0, 0, 0}},
+		Attributes:   table.LinkAttributes{Affinity: table.Affinity{3}, SRLGs: []uint32{7}, TEMetric: &te},
+	}}
+
+	got := buildLsLink(link)
+	assert.True(t, got.GetAslaMalformed())
+	require.Len(t, got.GetAsla(), 1, "nil entries are skipped")
+
+	a := got.GetAsla()[0]
+	assert.Equal(t, []byte{0x10, 0, 0, 0}, a.GetStandardApplications())
+	assert.Equal(t, []byte{0x80, 0, 0, 0}, a.GetUserDefinedApplications())
+	assert.Equal(t, []uint32{3}, a.GetAffinity())
+	assert.Equal(t, []uint32{7}, a.GetSrlgs())
+	require.NotNil(t, a.TeMetric)
+	assert.Equal(t, uint32(0), a.GetTeMetric())
+	assert.Nil(t, a.Delay)
 }

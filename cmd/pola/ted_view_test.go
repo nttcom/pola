@@ -191,6 +191,49 @@ func TestNewTEDSrv6SIDViews_SkipsNilEntries(t *testing.T) {
 	assert.Nil(t, views[0].SidStructure, "no SID Structure TLV was advertised")
 }
 
+func TestNewSRAlgorithmViews(t *testing.T) {
+	t.Parallel()
+
+	assert.Nil(t, newSRAlgorithmViews(nil))
+	assert.Equal(t, []int{0, 128}, newSRAlgorithmViews([]table.Algorithm{0, 128}))
+}
+
+func TestNewFlexAlgoDefViews(t *testing.T) {
+	t.Parallel()
+
+	assert.Nil(t, newFlexAlgoDefViews(nil))
+
+	defs := map[table.Algorithm]*table.FlexAlgoDefinition{
+		129: {Algorithm: 129, MetricType: 1, MetricTypeKnown: true, CalcType: 0, Priority: 50},
+		128: {
+			Algorithm:       128,
+			MetricType:      0,
+			MetricTypeKnown: true,
+			CalcType:        0,
+			Priority:        100,
+			ExcludeAny:      table.Affinity{1},
+			IncludeAny:      table.Affinity{2},
+			IncludeAll:      table.Affinity{3},
+			ExcludeSRLG:     []uint32{5},
+		},
+	}
+
+	views := newFlexAlgoDefViews(defs)
+	require.Len(t, views, 2)
+	assert.Equal(t, tedFlexAlgoDefView{
+		Algorithm:       128,
+		MetricType:      0,
+		MetricTypeKnown: true,
+		CalcType:        0,
+		Priority:        100,
+		ExcludeAny:      []uint32{1},
+		IncludeAny:      []uint32{2},
+		IncludeAll:      []uint32{3},
+		ExcludeSRLG:     []uint32{5},
+	}, views[0], "views must be sorted by algorithm")
+	assert.Equal(t, uint8(129), views[1].Algorithm)
+}
+
 func TestNewTEDSrv6SIDViews_DistinguishesAbsentFromPresentZero(t *testing.T) {
 	t.Parallel()
 
@@ -201,4 +244,25 @@ func TestNewTEDSrv6SIDViews_DistinguishesAbsentFromPresentZero(t *testing.T) {
 	require.Len(t, views, 2)
 	assert.Nil(t, views[0].SidStructure, "absent structure must not render as present-zero")
 	assert.Equal(t, &table.SIDStructure{}, views[1].SidStructure, "present-but-zero structure must still render")
+}
+
+func TestNewTEDLinkView_ASLA(t *testing.T) {
+	t.Parallel()
+
+	te := uint32(7)
+	link := &table.LsLink{
+		Remote:        table.LinkEndpoint{Node: &table.LsNode{RouterID: testRouterID2}},
+		ASLAMalformed: true,
+		ASLA: []*table.ASLA{nil, {
+			Applications: table.ApplicationMask{Standard: []byte{0x10, 0, 0, 0}},
+			Attributes:   table.LinkAttributes{Affinity: table.Affinity{4}, TEMetric: &te},
+		}},
+	}
+
+	v := newTEDLinkView(link)
+	assert.True(t, v.ASLAMalformed)
+	require.Len(t, v.ASLA, 1, "nil entries are skipped")
+	assert.Equal(t, "10000000", v.ASLA[0].StandardApplications)
+	assert.Equal(t, &te, v.ASLA[0].TEMetric)
+	assert.Nil(t, v.ASLA[0].Delay)
 }

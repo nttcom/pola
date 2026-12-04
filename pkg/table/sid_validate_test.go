@@ -43,7 +43,7 @@ func TestSIDIndexHas_SRMPLS(t *testing.T) {
 		RouterID:  testRouterID1,
 		SrgbBegin: 16000,
 		Prefixes: []*table.LsPrefix{
-			{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SidIndex: 3, HasSidIndex: true},
+			{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{{Index: 3}}},
 		},
 		Links: []*table.LsLink{
 			{AdjSids: []table.AdjSID{{Sid: 24001}}},
@@ -70,6 +70,26 @@ func TestSIDIndexHas_SRMPLS(t *testing.T) {
 	}
 }
 
+func TestSIDIndexHas_SRMPLS_FlexAlgoPrefixSID(t *testing.T) {
+	t.Parallel()
+
+	// Register Prefix-SIDs from all advertised algorithms, including Flex-Algo.
+	node := &table.LsNode{
+		RouterID:  testRouterID1,
+		SrgbBegin: 16000,
+		Prefixes: []*table.LsPrefix{
+			{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{
+				{Algorithm: table.AlgorithmSPF, Index: 1},
+				{Algorithm: 128, Index: 7},
+			}},
+		},
+	}
+	idx := table.NewSIDIndex(newTestTED(node))
+
+	assert.True(t, idx.Has(table.NewSegmentSRMPLS(16001)), "expected the algorithm 0 Prefix-SID to be registered")
+	assert.True(t, idx.Has(table.NewSegmentSRMPLS(16007)), "expected the Flex-Algo Prefix-SID to be registered")
+}
+
 func TestSIDIndexHas_SRMPLS_SrgbBeginZero(t *testing.T) {
 	t.Parallel()
 
@@ -77,7 +97,7 @@ func TestSIDIndexHas_SRMPLS_SrgbBeginZero(t *testing.T) {
 	node := &table.LsNode{
 		RouterID: testRouterID1,
 		Prefixes: []*table.LsPrefix{
-			{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SidIndex: 16003, HasSidIndex: true},
+			{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{{Index: 16003}}},
 		},
 	}
 	idx := table.NewSIDIndex(newTestTED(node))
@@ -93,7 +113,7 @@ func TestSIDIndexHas_SRMPLS_PrefixSIDIndexZero(t *testing.T) {
 		RouterID:  testRouterID1,
 		SrgbBegin: 16000,
 		Prefixes: []*table.LsPrefix{
-			{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SidIndex: 0, HasSidIndex: true},
+			{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{{Index: 0}}},
 		},
 	}
 	idx := table.NewSIDIndex(newTestTED(node))
@@ -128,7 +148,7 @@ func TestSIDIndexHas_SRMPLS_PrefixSIDRanges(t *testing.T) {
 			name: "index inside the SRGB",
 			node: &table.LsNode{
 				RouterID: testRouterID1, SrgbBegin: 16000, SrgbEnd: 24000,
-				Prefixes: []*table.LsPrefix{{SidIndex: 3, HasSidIndex: true}},
+				Prefixes: []*table.LsPrefix{{SIDs: []table.PrefixSID{{Index: 3}}}},
 			},
 			label: 16003,
 			want:  true,
@@ -137,7 +157,7 @@ func TestSIDIndexHas_SRMPLS_PrefixSIDRanges(t *testing.T) {
 			name: "last index of the SRGB (SrgbEnd is exclusive)",
 			node: &table.LsNode{
 				RouterID: testRouterID1, SrgbBegin: 16000, SrgbEnd: 24000,
-				Prefixes: []*table.LsPrefix{{SidIndex: 7999, HasSidIndex: true}},
+				Prefixes: []*table.LsPrefix{{SIDs: []table.PrefixSID{{Index: 7999}}}},
 			},
 			label: 23999,
 			want:  true,
@@ -146,7 +166,7 @@ func TestSIDIndexHas_SRMPLS_PrefixSIDRanges(t *testing.T) {
 			name: "index at SrgbEnd is outside the SRGB",
 			node: &table.LsNode{
 				RouterID: testRouterID1, SrgbBegin: 16000, SrgbEnd: 24000,
-				Prefixes: []*table.LsPrefix{{SidIndex: 8000, HasSidIndex: true}},
+				Prefixes: []*table.LsPrefix{{SIDs: []table.PrefixSID{{Index: 8000}}}},
 			},
 			label: 24000,
 			want:  false,
@@ -155,7 +175,7 @@ func TestSIDIndexHas_SRMPLS_PrefixSIDRanges(t *testing.T) {
 			name: "index beyond the SRGB",
 			node: &table.LsNode{
 				RouterID: testRouterID1, SrgbBegin: 16000, SrgbEnd: 24000,
-				Prefixes: []*table.LsPrefix{{SidIndex: 100000, HasSidIndex: true}},
+				Prefixes: []*table.LsPrefix{{SIDs: []table.PrefixSID{{Index: 100000}}}},
 			},
 			label: 116000,
 			want:  false,
@@ -164,7 +184,7 @@ func TestSIDIndexHas_SRMPLS_PrefixSIDRanges(t *testing.T) {
 			name: "label beyond the 20-bit MPLS range without an SRGB end",
 			node: &table.LsNode{
 				RouterID: testRouterID1, SrgbBegin: 1000000,
-				Prefixes: []*table.LsPrefix{{SidIndex: 100000, HasSidIndex: true}},
+				Prefixes: []*table.LsPrefix{{SIDs: []table.PrefixSID{{Index: 100000}}}},
 			},
 			label: 1100000,
 			want:  false,
@@ -173,7 +193,7 @@ func TestSIDIndexHas_SRMPLS_PrefixSIDRanges(t *testing.T) {
 			name: "index that would overflow uint32",
 			node: &table.LsNode{
 				RouterID: testRouterID1, SrgbBegin: 16000,
-				Prefixes: []*table.LsPrefix{{SidIndex: 0xFFFFFFFF, HasSidIndex: true}},
+				Prefixes: []*table.LsPrefix{{SIDs: []table.PrefixSID{{Index: 0xFFFFFFFF}}}},
 			},
 			label: 15999, // 16000 + 0xFFFFFFFF wrapped around
 			want:  false,
@@ -196,17 +216,20 @@ func TestLsPrefixHasPrefixSID(t *testing.T) {
 	tests := []struct {
 		name   string
 		prefix *table.LsPrefix
+		algo   table.Algorithm
 		want   bool
 	}{
-		{"nil prefix", nil, false},
-		{"no Prefix-SID", &table.LsPrefix{}, false},
-		{"advertised index 0", &table.LsPrefix{HasSidIndex: true}, true},
-		{"advertised non-zero index", &table.LsPrefix{SidIndex: 3, HasSidIndex: true}, true},
+		{"nil prefix", nil, table.AlgorithmSPF, false},
+		{"no Prefix-SID", &table.LsPrefix{}, table.AlgorithmSPF, false},
+		{"advertised index 0", &table.LsPrefix{SIDs: []table.PrefixSID{{}}}, table.AlgorithmSPF, true},
+		{"advertised non-zero index", &table.LsPrefix{SIDs: []table.PrefixSID{{Index: 3}}}, table.AlgorithmSPF, true},
+		{"advertised for a different algorithm", &table.LsPrefix{SIDs: []table.PrefixSID{{Algorithm: 128, Index: 3}}}, table.AlgorithmSPF, false},
+		{"advertised for the requested Flex-Algo", &table.LsPrefix{SIDs: []table.PrefixSID{{Algorithm: 128, Index: 3}}}, 128, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tt.want, tt.prefix.HasPrefixSID())
+			assert.Equal(t, tt.want, tt.prefix.HasPrefixSID(tt.algo))
 		})
 	}
 }
@@ -495,7 +518,7 @@ func TestMissingSegments(t *testing.T) {
 		RouterID:  testRouterID1,
 		SrgbBegin: 16000,
 		Prefixes: []*table.LsPrefix{
-			{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SidIndex: 3, HasSidIndex: true},
+			{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{{Index: 3}}},
 		},
 	}
 	ted := newTestTED(node)
@@ -688,17 +711,17 @@ func TestValidateExplicitPath(t *testing.T) {
 	nodeA := &table.LsNode{
 		RouterID:  testRouterIDA,
 		SrgbBegin: 16000,
-		Prefixes:  []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.10/32"), SidIndex: 1, HasSidIndex: true}},
+		Prefixes:  []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.10/32"), SIDs: []table.PrefixSID{{Index: 1}}}},
 	}
 	nodeB := &table.LsNode{
 		RouterID:  testRouterIDB,
 		SrgbBegin: 16000,
-		Prefixes:  []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.11/32"), SidIndex: 2, HasSidIndex: true}},
+		Prefixes:  []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.11/32"), SIDs: []table.PrefixSID{{Index: 2}}}},
 	}
 	nodeC := &table.LsNode{
 		RouterID:  testRouterIDC,
 		SrgbBegin: 16000,
-		Prefixes:  []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.12/32"), SidIndex: 3, HasSidIndex: true}},
+		Prefixes:  []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.12/32"), SIDs: []table.PrefixSID{{Index: 3}}}},
 	}
 	nodeA.Links = []*table.LsLink{{
 		Local: table.LinkEndpoint{Node: nodeA}, Remote: table.LinkEndpoint{Node: nodeB},

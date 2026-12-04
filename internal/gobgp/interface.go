@@ -344,6 +344,8 @@ func GetBGPlsNLRIs(ctx context.Context, client api.GoBgpServiceClient) ([]table.
 		},
 		Name:     "",
 		SortType: api.ListPathRequest_SORT_TYPE_PREFIX,
+		// GoBGP does not decode the ASLA TLV; see linkASLAFromAttributes.
+		EnableAttributeBinary: true,
 	}
 
 	stream, err := client.ListPath(ctx, req)
@@ -413,9 +415,9 @@ func findLsAttribute(path *api.Path) *api.Attribute_Ls {
 func convertByNlriType(nlri *api.LsAddrPrefix, lsAttr *api.Attribute_Ls, path *api.Path) ([]table.TEDElem, error) {
 	switch nlri.GetType() {
 	case api.LsNLRIType_LS_NLRI_TYPE_NODE:
-		return convertNode(nlri, lsAttr)
+		return convertNode(nlri, lsAttr, path)
 	case api.LsNLRIType_LS_NLRI_TYPE_LINK:
-		return convertLink(nlri, lsAttr)
+		return convertLink(nlri, lsAttr, path)
 	case api.LsNLRIType_LS_NLRI_TYPE_PREFIX_V4, api.LsNLRIType_LS_NLRI_TYPE_PREFIX_V6:
 		nlris, err := mpReachNlris(path)
 		if err != nil {
@@ -435,7 +437,7 @@ func convertByNlriType(nlri *api.LsAddrPrefix, lsAttr *api.Attribute_Ls, path *a
 	}
 }
 
-func convertNode(nlri *api.LsAddrPrefix, lsAttr *api.Attribute_Ls) ([]table.TEDElem, error) {
+func convertNode(nlri *api.LsAddrPrefix, lsAttr *api.Attribute_Ls, path *api.Path) ([]table.TEDElem, error) {
 	nodeAttr := lsAttr.Ls.GetNode()
 	if nodeAttr == nil {
 		return nil, errors.New("LS Node Attribute is nil")
@@ -446,10 +448,14 @@ func convertNode(nlri *api.LsAddrPrefix, lsAttr *api.Attribute_Ls) ([]table.TEDE
 		return nil, fmt.Errorf("failed to process LS Node NLRI: %w", err)
 	}
 
+	// GoBGP does not expose all FAD sub-TLVs, so inspect the raw attribute
+	// to identify unsupported definitions.
+	applyFlexAlgoUnsupported(lsNode, path.GetPattrsBinary())
+
 	return []table.TEDElem{lsNode}, nil
 }
 
-func convertLink(nlri *api.LsAddrPrefix, lsAttr *api.Attribute_Ls) ([]table.TEDElem, error) {
+func convertLink(nlri *api.LsAddrPrefix, lsAttr *api.Attribute_Ls, path *api.Path) ([]table.TEDElem, error) {
 	linkAttr := lsAttr.Ls.GetLink()
 	if linkAttr == nil {
 		return nil, errors.New("LS Link Attribute is nil")
@@ -458,6 +464,11 @@ func convertLink(nlri *api.LsAddrPrefix, lsAttr *api.Attribute_Ls) ([]table.TEDE
 	lsLink, err := getLsLink(nlri, linkAttr)
 	if err != nil {
 		return nil, fmt.Errorf("failed to process LS Link NLRI: %w", err)
+	}
+
+	// Keep TED synchronization intact; Flex-Algo excludes links with malformed ASLAs.
+	if lsLink.ASLA, err = linkASLAFromAttributes(path.GetPattrsBinary()); err != nil {
+		lsLink.ASLA, lsLink.ASLAMalformed = nil, true
 	}
 
 	return []table.TEDElem{lsLink}, nil
@@ -543,7 +554,90 @@ func getLsNode(typedLinkStateNLRI *api.LsAddrPrefix, lsAttrNode *api.LsAttribute
 		lsNode.SrgbEnd = srCapabilities[0].GetEnd()
 	}
 
+	lsNode.SRAlgorithms = srAlgorithmsFromAPI(lsAttrNode.GetSrAlgorithms())
+
+	defs, err := flexAlgoDefsFromAPI(lsAttrNode.GetFlexAlgoDefs())
+	if err != nil {
+		return nil, err
+	}
+
+	lsNode.FlexAlgoDefs = defs
+
 	return lsNode, nil
+}
+
+// srAlgorithmsFromAPI converts the SR-Algorithm TLV (RFC 9085 §2.1.2).
+func srAlgorithmsFromAPI(raw []byte) []table.Algorithm {
+	if len(raw) == 0 {
+		return nil
+	}
+
+	algos := make([]table.Algorithm, 0, len(raw))
+	for _, a := range raw {
+		algos = append(algos, table.Algorithm(a))
+	}
+
+	return algos
+}
+
+// flexAlgoDefsFromAPI converts the FAD TLV (RFC 9351 §3).
+// GoBGP returns all FAD TLVs after validating their algorithm range.
+// Multiple definitions for the same algorithm are unsupported; see
+// multipleFADReason.
+func flexAlgoDefsFromAPI(defs []*api.LsAttributeFlexAlgoDef) (map[table.Algorithm]*table.FlexAlgoDefinition, error) {
+	if len(defs) == 0 {
+		return nil, nil
+	}
+
+	out := make(map[table.Algorithm]*table.FlexAlgoDefinition, len(defs))
+	counts := make(map[table.Algorithm]int, len(defs))
+
+	for _, d := range defs {
+		algo, err := safecast.Uint8(d.GetAlgorithm(), "Flex-Algo algorithm")
+		if err != nil {
+			return nil, err
+		}
+
+		metricType, err := safecast.Uint8(d.GetMetricType(), "Flex-Algo metric type")
+		if err != nil {
+			return nil, err
+		}
+
+		calcType, err := safecast.Uint8(d.GetCalcType(), "Flex-Algo calculation type")
+		if err != nil {
+			return nil, err
+		}
+
+		priority, err := safecast.Uint8(d.GetPriority(), "Flex-Algo priority")
+		if err != nil {
+			return nil, err
+		}
+
+		counts[table.Algorithm(algo)]++
+
+		out[table.Algorithm(algo)] = &table.FlexAlgoDefinition{
+			Algorithm:       table.Algorithm(algo),
+			MetricType:      metricType,
+			MetricTypeKnown: d.GetMetricTypeKnown(),
+			CalcType:        calcType,
+			Priority:        priority,
+			ExcludeAny:      table.Affinity(d.GetExcludeAnyAffinity()),
+			IncludeAny:      table.Affinity(d.GetIncludeAnyAffinity()),
+			IncludeAll:      table.Affinity(d.GetIncludeAllAffinity()),
+			ExcludeSRLG:     d.GetExcludeSrlg(),
+			Flags:           d.GetDefinitionFlags(),
+		}
+	}
+
+	// The map retains only the last FAD, which may be partial or empty.
+	// A duplicate must not be treated as a complete definition.
+	for algo, n := range counts {
+		if n > 1 {
+			out[algo].Unsupported = []string{multipleFADReason(n)}
+		}
+	}
+
+	return out, nil
 }
 
 func getLsLink(typedLinkStateNLRI *api.LsAddrPrefix, lsAttrLink *api.LsAttributeLink) (*table.LsLink, error) {
@@ -570,6 +664,10 @@ func getLsLink(typedLinkStateNLRI *api.LsAddrPrefix, lsAttrLink *api.LsAttribute
 	lsLink.Metrics = append(lsLink.Metrics, linkMetricsFromAPI(lsAttrLink)...)
 
 	lsLink.AdjSids = adjSIDsFromAPI(typedLinkStateNLRI.GetProtocolId(), lsAttrLink)
+
+	lsLink.AdminGroup = lsAttrLink.GetAdminGroup()
+	lsLink.ExtendedAdminGroup = lsAttrLink.GetExtendedAdminGroup()
+	lsLink.SRLGs = lsAttrLink.GetSrlgs()
 
 	if srv6EndXSID := lsAttrLink.GetSrv6EndXSid(); srv6EndXSID != nil {
 		converted, err := srv6EndXSIDFromAPI(srv6EndXSID)
@@ -637,6 +735,10 @@ func linkMetricsFromAPI(lsAttrLink *api.LsAttributeLink) []*table.Metric {
 
 	if delay := lsAttrLink.GetUnidirectionalLinkDelay(); delay != 0 {
 		metrics = append(metrics, table.NewMetric(table.DelayMetric, delay))
+	}
+
+	if minDelay := lsAttrLink.GetMinUnidirectionalLinkDelay(); minDelay != 0 {
+		metrics = append(metrics, table.NewMetric(table.MinDelayMetric, minDelay))
 	}
 
 	return metrics
@@ -795,24 +897,30 @@ func getLsPrefixList(nlris []*api.NLRI, lsAttrPrefix *api.LsAttributePrefix) ([]
 	return lsPrefixList, nil
 }
 
-// algo0PrefixSID returns the algorithm 0 Prefix-SID index, if present.
-// The repeated field takes precedence when populated.
-func algo0PrefixSID(lsAttrPrefix *api.LsAttributePrefix) (uint32, bool) {
+// prefixSIDsFromAPI returns Prefix-SIDs (RFC 9085 §2.3.1).
+// The legacy singular field in pre-multi-SID GoBGP is treated as an
+// Algorithm 0 SID when the repeated field is empty.
+func prefixSIDsFromAPI(lsAttrPrefix *api.LsAttributePrefix) ([]table.PrefixSID, error) {
 	if sids := lsAttrPrefix.GetSrPrefixSids(); len(sids) > 0 {
-		for _, sid := range sids {
-			if sid.GetAlgorithm() == 0 {
-				return sid.GetSid(), true
+		out := make([]table.PrefixSID, 0, len(sids))
+
+		for _, s := range sids {
+			algo, err := safecast.Uint8(s.GetAlgorithm(), "Prefix-SID algorithm")
+			if err != nil {
+				return nil, err
 			}
+
+			out = append(out, table.PrefixSID{Algorithm: table.Algorithm(algo), Index: s.GetSid(), Flags: s.GetFlags()})
 		}
 
-		return 0, false
+		return out, nil
 	}
 
 	if sid := lsAttrPrefix.GetSrPrefixSid(); sid != 0 {
-		return sid, true
+		return []table.PrefixSID{{Algorithm: table.AlgorithmSPF, Index: sid}}, nil
 	}
 
-	return 0, false
+	return nil, nil
 }
 
 func getLsPrefix(typedLinkStateNLRI *api.LsAddrPrefix, lsAttrPrefix *api.LsAttributePrefix) (*table.LsPrefix, error) {
@@ -826,7 +934,10 @@ func getLsPrefix(typedLinkStateNLRI *api.LsAddrPrefix, lsAttrPrefix *api.LsAttri
 		return nil, errors.New("LS Prefix NLRI is nil")
 	}
 
-	sidIndex, hasSidIndex := algo0PrefixSID(lsAttrPrefix)
+	sids, err := prefixSIDsFromAPI(lsAttrPrefix)
+	if err != nil {
+		return nil, err
+	}
 
 	switch prefNLRI := typedLinkStateNLRI.GetNlri().GetNlri().(type) {
 	case *api.LsAddrPrefix_LsNLRI_PrefixV4:
@@ -843,14 +954,11 @@ func getLsPrefix(typedLinkStateNLRI *api.LsAddrPrefix, lsAttrPrefix *api.LsAttri
 
 	localNode := table.NewLsNode(localNodeAsn, localNodeID)
 	lsPrefix := table.NewLsPrefix(localNode)
-	lsPrefix.SidIndex = sidIndex
-	lsPrefix.HasSidIndex = hasSidIndex
+	lsPrefix.SIDs = sids
 
 	if len(prefix) != 1 {
 		return nil, errors.New("invalid prefix length: expected 1 prefix")
 	}
-
-	var err error
 
 	lsPrefix.Prefix, err = netip.ParsePrefix(prefix[0])
 	if err != nil {

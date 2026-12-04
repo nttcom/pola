@@ -35,8 +35,15 @@ There is no Huawei-specific encoding.
 
 Observed in the scenario tests with the dual-stack SR-MPLS topology:
 
-- IOS-XR 24.4.1 rejects PCE-initiated SR-MPLS policies with an IPv6 endpoint (`pcinitiate: bad sock info`).
-- IOS-XR 24.4.1 rejects PCE-initiated SR-MPLS policies with an IPv4 endpoint whose SIDs are IPv6 Prefix-SIDs (`Path-Type mismatch detected`).
+- IOS-XR 24.4.1 rejects PCE-initiated SR-MPLS policies with IPv6 endpoints (`pcinitiate: bad sock info`).
+- IOS-XR 24.4.1 rejects PCE-initiated SR-MPLS policies with IPv4 endpoints when their SIDs are IPv6 Prefix-SIDs (`Path-Type mismatch detected`).
 - Junos 25.2R1.9 rejects PCE-initiated SR-MPLS policies with IPv6 endpoints because their SR Policy Association uses IPv6 (`IPv6 SRPAG received for non SRv6 LSP`).
 
-Both implementations rejected SR-MPLS policies with IPv6 endpoints. Junos accepted an IPv4 endpoint over an IPv6 underlay; IOS-XR did not.
+Both implementations reject SR-MPLS policies with IPv6 endpoints. Junos accepts IPv4 endpoints over an IPv6 underlay; IOS-XR does not.
+
+Observed in the Flex-Algo scenario tests (tested versions and topology only):
+
+- IOS-XR 24.4.1 reports a PCE-initiated LSP with SRP-ID 0 before responding to PCInitiate and includes the NUL terminator in the SYMBOLIC-PATH-NAME length. Pola correlates the early report by name and strips the terminator.
+- IOS-XR 24.4.1 silently ignores PCE-initiated SRv6 policies; therefore, the SRv6 Flex-Algo scenario uses Junos as its only headend.
+- Multi-uSID forwarding through the tested IOS-XR transit routers does not complete end-to-end. The scenario verifies forwarding per locator, not end-to-end uSID-list forwarding.
+- IOS-XR and Junos advertise Flex-Algo affinity, TE metric, and min-delay through ASLA. The scenarios configure no legacy attributes and verify this in the TED.

@@ -339,43 +339,42 @@ func NewSegmentSRv6(sid SRv6SID) SegmentSRv6 {
 	}
 }
 
-// NewSegmentSRv6WithNodeInfo creates a new SRv6 segment with the given SID and enriches it with node information from the TED.
-func NewSegmentSRv6WithNodeInfo(sid SRv6SID, n *LsNode) (SegmentSRv6, error) {
-	seg := SegmentSRv6{
-		Sid: sid,
-	}
+// NewSegmentSRv6FromLsSrv6SID enriches an SRv6 segment with TED data.
+func NewSegmentSRv6FromLsSrv6SID(sid SRv6SID, s *LsSrv6SID) (SegmentSRv6, error) {
+	seg := SegmentSRv6{Sid: sid}
 
-	var found bool
-
-	for _, srv6SID := range n.SRv6SIDs {
-		if srv6SID == nil || len(srv6SID.Sids) == 0 {
-			continue
-		}
-
-		addr, err := netip.ParseAddr(srv6SID.Sids[FirstSIDIndex])
-		if err != nil {
-			return seg, fmt.Errorf("SRv6 SID %q is invalid: %w", srv6SID.Sids[FirstSIDIndex], err)
-		}
-
-		seg.LocalAddr = addr
-
-		seg.Structure = srv6SID.SIDStructure.Clone()
-		seg.Behavior = srv6SID.EndpointBehavior.Behavior
-
-		if IsUSidBehavior(srv6SID.EndpointBehavior.Behavior) {
-			seg.USid = true
-		}
-
-		found = true
-
-		break
-	}
-
-	if !found {
+	if s == nil || len(s.Sids) == 0 {
 		return seg, errors.New("no SRv6 SIDs available")
 	}
 
+	addr, err := netip.ParseAddr(s.Sids[FirstSIDIndex])
+	if err != nil {
+		return seg, fmt.Errorf("SRv6 SID %q is invalid: %w", s.Sids[FirstSIDIndex], err)
+	}
+
+	seg.LocalAddr = addr
+	seg.Structure = s.SIDStructure.Clone()
+	seg.Behavior = s.EndpointBehavior.Behavior
+
+	if IsUSidBehavior(s.EndpointBehavior.Behavior) {
+		seg.USid = true
+	}
+
 	return seg, nil
+}
+
+// NewSegmentSRv6WithNodeInfo enriches an SRv6 segment with the node's SID
+// for the specified algorithm.
+func NewSegmentSRv6WithNodeInfo(sid SRv6SID, n *LsNode, algo Algorithm) (SegmentSRv6, error) {
+	for _, srv6SID := range n.SRv6SIDs {
+		if srv6SID == nil || Algorithm(srv6SID.EndpointBehavior.Algorithm) != algo || len(srv6SID.Sids) == 0 {
+			continue
+		}
+
+		return NewSegmentSRv6FromLsSrv6SID(sid, srv6SID)
+	}
+
+	return SegmentSRv6{Sid: sid}, errors.New("no SRv6 SIDs available")
 }
 
 // SegmentSRMPLS represents an SR-MPLS segment.

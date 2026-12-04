@@ -16,7 +16,6 @@ import (
 
 // fullTEDNodeViewFixture exercises the rendering branches in ted_text.go.
 func fullTEDNodeViewFixture() tedNodeView {
-	sidIdx := uint32(7)
 	ifaceID := uint32(5)
 
 	return tedNodeView{
@@ -26,7 +25,7 @@ func fullTEDNodeViewFixture() tedNodeView {
 		Srgb:       srgbView{Begin: 16000, End: 23999},
 		Prefixes: []tedPrefixView{
 			{Prefix: "10.0.0.1/32"},
-			{Prefix: "10.0.0.2/32", SidIndex: &sidIdx},
+			{Prefix: "10.0.0.2/32", SIDs: []tedPrefixSIDView{{Algorithm: 0, Index: 7}}},
 		},
 		Links: []tedLinkView{
 			{
@@ -60,6 +59,9 @@ func fullTEDNodeViewFixture() tedNodeView {
 				SidStructure:     &table.SIDStructure{LocalBlock: 41, LocalNode: 42, LocalFunc: 43, LocalArg: 44},
 				MultiTopoIDs:     []uint32{2, 3},
 			},
+		},
+		FlexAlgoDefs: []tedFlexAlgoDefView{
+			{Algorithm: 128, MetricType: 0, CalcType: 0, Priority: 100},
 		},
 	}
 }
@@ -163,4 +165,64 @@ func TestWriteTEDText_SeparatesMultipleNodesWithBlankLine(t *testing.T) {
 	require.NoError(t, writeTEDText(w, []tedNodeView{fullTEDNodeViewFixture(), fullTEDNodeViewFixture()}))
 	require.False(t, strings.HasSuffix(w.buf.String(), "\n\n"), "output must not end with a blank line")
 	require.Contains(t, w.buf.String(), "\n\nNode #1:")
+}
+
+func TestWriteTEDText_FlexAlgoUnsupported(t *testing.T) {
+	t.Parallel()
+
+	node := tedNodeView{
+		RouterID: testRouterID1,
+		FlexAlgoDefs: []tedFlexAlgoDefView{
+			{Algorithm: 128, MetricType: 0, CalcType: 0, Priority: 100, Unsupported: []string{"exclude-any", "include-all"}},
+			{Algorithm: 129, MetricType: 1, CalcType: 0, Priority: 50},
+		},
+	}
+
+	w := &condFailWriter{}
+	require.NoError(t, writeTEDText(w, []tedNodeView{node}))
+
+	out := w.buf.String()
+	require.Contains(t, out, "    Unsupported: exclude-any; include-all\n")
+	require.Equal(t, 1, strings.Count(out, "Unsupported:"), "algorithms without unsupported entries must not print the line")
+}
+
+func TestWriteTEDText_FlexAlgoUnsupportedWriteError(t *testing.T) {
+	t.Parallel()
+
+	node := tedNodeView{
+		RouterID: testRouterID1,
+		FlexAlgoDefs: []tedFlexAlgoDefView{
+			{Algorithm: 128, Unsupported: []string{"exclude-any"}},
+		},
+	}
+
+	w := &condFailWriter{fail: containsFail("Unsupported:")}
+	require.Error(t, writeTEDText(w, []tedNodeView{node}))
+}
+
+func TestWriteTEDText_ASLA(t *testing.T) {
+	t.Parallel()
+
+	te := uint32(0)
+	node := tedNodeView{
+		RouterID: testRouterID1,
+		Links: []tedLinkView{{
+			Remote:        tedLinkEndpointView{RouterID: testRouterID2},
+			ASLAMalformed: true,
+			ASLA: []tedASLAView{{
+				StandardApplications: "10000000",
+				Affinity:             []uint32{4},
+				SRLGs:                []uint32{9},
+				TEMetric:             &te,
+			}},
+		}},
+	}
+
+	w := &condFailWriter{}
+	require.NoError(t, writeTEDText(w, []tedNodeView{node}))
+
+	out := w.buf.String()
+	require.Contains(t, out, "ASLA: malformed")
+	require.Contains(t, out, "ASLA: SABM: 10000000")
+	require.Contains(t, out, "TE: 0, Delay: None, MinDelay: None", "an advertised zero differs from an absent value")
 }

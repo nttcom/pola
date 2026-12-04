@@ -16,9 +16,9 @@ prepare these images.
 
 ## Usage
 
-### Building a Lab Network
+### Start the Lab
 
-Start Containerlab network
+Deploy the Containerlab network:
 
 ```bash
 cd pola/examples/containerlab/srv6-explicit-path-l3vpn

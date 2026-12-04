@@ -311,6 +311,7 @@ func TestSymbolicPathName_DecodeFromBytes(t *testing.T) {
 	cases := map[string]TLVTestCase{
 		"Valid":           {testSymbolicPathNameBytes, testSymbolicPathName, false},
 		"Empty":           {testSymbolicPathNameEmptyBytes, testSymbolicPathNameEmptyString, false},
+		"NULTerminated":   {[]byte{0x00, 0x11, 0x00, 0x05, 'T', 'e', 's', 't', 0x00, 0x00, 0x00, 0x00}, testSymbolicPathName, false},
 		"InvalidUTF8":     {testSymbolicPathNameInvalidUTF8Bytes, nil, true},
 		"TruncatedHeader": {testSymbolicPathNameTruncatedHeader, nil, true},
 		"TooShort":        {testSymbolicPathNameTooShort, nil, true},
