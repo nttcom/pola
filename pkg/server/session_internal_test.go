@@ -285,7 +285,10 @@ func TestSearchSRPolicy_SnapshotIsIndependent(t *testing.T) {
 	assert.Equal(t, "r1", live.CandidatePath.Dynamic.Waypoints[0].RouterID)
 	assert.IsType(t, table.SegmentSRv6{}, live.CandidatePath.Explicit.SegmentList[0])
 	assert.Equal(t, uint32(7), ifaceID)
-	assert.Zero(t, live.SegmentList[0].(table.SegmentSRv6).Structure.LocalBlock)
+
+	liveSRv6, ok := live.SegmentList[0].(table.SegmentSRv6)
+	require.True(t, ok, "segment 0 is not SRv6")
+	assert.Zero(t, liveSRv6.Structure.LocalBlock)
 	assert.NotEqual(t, "changed", live.Name)
 }
 
@@ -572,7 +575,7 @@ func TestConcurrentSRPolicyRequestsAllocateUniqueSRPIDs(t *testing.T) {
 
 	server, client := newTCPConnPair(t)
 	t.Cleanup(func() {
-		assert.NoError(t, server.Close(), "failed to close server connection")
+		assertCloseIgnoringClosed(t, server)
 	})
 
 	// Drain everything the server writes so sends never block on a full socket buffer.
@@ -670,7 +673,7 @@ func TestPeerOpenDoesNotOverwriteAdvertisedCapabilities(t *testing.T) {
 
 	server, client := newTCPConnPair(t)
 	t.Cleanup(func() {
-		assert.NoError(t, server.Close(), "failed to close server connection")
+		assertCloseIgnoringClosed(t, server)
 	})
 	t.Cleanup(func() {
 		assert.NoError(t, client.Close(), "failed to close client connection")
@@ -944,12 +947,6 @@ var concurrentSendCases = []concurrentSendCase{
 	{
 		name: "SendOpen",
 		send: func(ss *Session, _ int) error { return ss.SendOpen() },
-	},
-	{
-		name: "SendClose",
-		send: func(ss *Session, _ int) error {
-			return ss.SendClose(pcep.CloseReasonNoExplanationProvided)
-		},
 	},
 	{
 		name: "SendPCUpdate",
@@ -1521,7 +1518,7 @@ func TestSendOpen_StoresWireValuesAsLocalOpen(t *testing.T) {
 		assert.NoError(t, client.Close(), "failed to close client connection")
 	})
 	t.Cleanup(func() {
-		assert.NoError(t, server.Close(), "failed to close server connection")
+		assertCloseIgnoringClosed(t, server)
 	})
 
 	ss := NewSession(testLocalOpen(7), netip.MustParseAddr("10.0.255.1"), server, logger.NewNop(), nil, 0)
@@ -1825,7 +1822,7 @@ func TestOpen_Established_ReturnsWhenOpenFails(t *testing.T) {
 
 	server, client := newTCPConnPair(t)
 	t.Cleanup(func() {
-		assert.NoError(t, server.Close(), "failed to close server connection")
+		assertCloseIgnoringClosed(t, server)
 	})
 
 	require.NoError(t, client.Close(), "failed to close client connection")
@@ -2445,7 +2442,7 @@ func TestEstablished_ReturnsWhenPeerDisconnectsAbruptly(t *testing.T) {
 
 	server, client := newTCPConnPair(t)
 	t.Cleanup(func() {
-		assert.NoError(t, server.Close(), "failed to close server connection")
+		assertCloseIgnoringClosed(t, server)
 	})
 
 	writeMessage(t, client, pcep.NewOpenMessage(1, 30, 120, nil))
@@ -2636,7 +2633,7 @@ func TestOpen_MalformedOrUnexpectedPeerMessageIsRejected(t *testing.T) {
 			t.Parallel()
 			server, client := newTCPConnPair(t)
 			t.Cleanup(func() {
-				assert.NoError(t, server.Close(), "failed to close server connection")
+				assertCloseIgnoringClosed(t, server)
 			})
 
 			clientClosed := tc.setup(t, client)
@@ -3807,6 +3804,7 @@ func TestReceivePCEPMessage_SendCloseFailureIsLoggedNotFatal(t *testing.T) {
 	lg, logs := logger.NewRecorder(logger.LevelDebug)
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), conn, lg, nil, 0)
 	ss.pccOpen = &OpenParams{Keepalive: 1, DeadTimer: 1}
+	ss.setState(SessionStateUp)
 
 	err := ss.ReceivePCEPMessage()
 	require.Error(t, err, "the DeadTimer expiry error must still be returned even if the Close send fails")
@@ -3818,7 +3816,7 @@ func TestReceivePCEPMessage_ProcessesMessagesThenReturnsOnClose(t *testing.T) {
 
 	server, client := newTCPConnPair(t)
 	t.Cleanup(func() {
-		assert.NoError(t, server.Close(), "failed to close server connection")
+		assertCloseIgnoringClosed(t, server)
 	})
 	t.Cleanup(func() {
 		assert.NoError(t, client.Close(), "failed to close client connection")
@@ -3862,7 +3860,7 @@ func TestReadCommonHeader_TimesOutOnStalledPeer(t *testing.T) {
 		assert.NoError(t, client.Close(), "failed to close client connection")
 	})
 	t.Cleanup(func() {
-		assert.NoError(t, server.Close(), "failed to close server connection")
+		assertCloseIgnoringClosed(t, server)
 	})
 
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), server, logger.NewNop(), nil, 0)
@@ -4014,7 +4012,7 @@ func TestReceivePCEPMessage_StateReportHandlingErrorIsLoggedNotFatal(t *testing.
 
 	server, client := newTCPConnPair(t)
 	t.Cleanup(func() {
-		assert.NoError(t, server.Close(), "failed to close server connection")
+		assertCloseIgnoringClosed(t, server)
 	})
 	t.Cleanup(func() {
 		assert.NoError(t, client.Close(), "failed to close client connection")
@@ -4131,7 +4129,7 @@ func TestReceivePCEPMessage_Errors(t *testing.T) {
 			t.Parallel()
 			server, client := newTCPConnPair(t)
 			t.Cleanup(func() {
-				assert.NoError(t, server.Close(), "failed to close server connection")
+				assertCloseIgnoringClosed(t, server)
 			})
 
 			clientClosed := tc.setup(t, client)
@@ -4155,7 +4153,7 @@ func TestReceivePCEPMessage_ShortMessageLengthIsRejected(t *testing.T) {
 			t.Parallel()
 			server, client := newTCPConnPair(t)
 			t.Cleanup(func() {
-				assert.NoError(t, server.Close(), "failed to close server connection")
+				assertCloseIgnoringClosed(t, server)
 			})
 			t.Cleanup(func() {
 				assert.NoError(t, client.Close(), "failed to close client connection")
@@ -4177,7 +4175,7 @@ func TestReceivePCEPMessage_KeepaliveWithBodyIsRejected(t *testing.T) {
 
 	server, client := newTCPConnPair(t)
 	t.Cleanup(func() {
-		assert.NoError(t, server.Close(), "failed to close server connection")
+		assertCloseIgnoringClosed(t, server)
 	})
 	t.Cleanup(func() {
 		assert.NoError(t, client.Close(), "failed to close client connection")
@@ -4196,7 +4194,7 @@ func TestReceivePCEPMessage_UnsupportedMessageBodyIsConsumed(t *testing.T) {
 
 	server, client := newTCPConnPair(t)
 	t.Cleanup(func() {
-		assert.NoError(t, server.Close(), "failed to close server connection")
+		assertCloseIgnoringClosed(t, server)
 	})
 	t.Cleanup(func() {
 		assert.NoError(t, client.Close(), "failed to close client connection")
@@ -4224,7 +4222,7 @@ func TestReceivePCEPMessage_NotificationBodyIsConsumed(t *testing.T) {
 
 	server, client := newTCPConnPair(t)
 	t.Cleanup(func() {
-		assert.NoError(t, server.Close(), "failed to close server connection")
+		assertCloseIgnoringClosed(t, server)
 	})
 	t.Cleanup(func() {
 		assert.NoError(t, client.Close(), "failed to close client connection")
@@ -4251,7 +4249,7 @@ func TestReceivePCEPMessage_NotificationTruncatedBodyReturnsError(t *testing.T) 
 
 	server, client := newTCPConnPair(t)
 	t.Cleanup(func() {
-		assert.NoError(t, server.Close(), "failed to close server connection")
+		assertCloseIgnoringClosed(t, server)
 	})
 
 	header := &pcep.CommonHeader{Version: 1, MessageType: pcep.MessageTypeNotification, MessageLength: pcep.CommonHeaderLength + 4}
@@ -4290,6 +4288,7 @@ func TestHandleUnsupportedMessage_SendCloseFailureStillReturnsError(t *testing.T
 	conn := &fakeConn{r: bytes.NewReader(nil), writeErr: errors.New("write: broken pipe")}
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), conn, logger.NewNop(), nil, 0)
 	ss.maxUnknownMsgs = 0
+	ss.setState(SessionStateUp)
 
 	header := &pcep.CommonHeader{Version: 1, MessageType: pcep.MessageType(0x63), MessageLength: pcep.CommonHeaderLength}
 	err := ss.handleUnsupportedMessage(header, ss.messageDeadline())
@@ -4302,7 +4301,7 @@ func TestReceivePCEPMessage_OpenAfterSessionUpIsRejectedWithErrorValue1(t *testi
 
 	server, client := newTCPConnPair(t)
 	t.Cleanup(func() {
-		assert.NoError(t, server.Close(), "failed to close server connection")
+		assertCloseIgnoringClosed(t, server)
 	})
 	t.Cleanup(func() {
 		assert.NoError(t, client.Close(), "failed to close client connection")
@@ -4330,7 +4329,7 @@ func TestReceivePCEPMessage_OpenAfterSessionUpDoesNotOverwriteNegotiatedOpen(t *
 
 	server, client := newTCPConnPair(t)
 	t.Cleanup(func() {
-		assert.NoError(t, server.Close(), "failed to close server connection")
+		assertCloseIgnoringClosed(t, server)
 	})
 	t.Cleanup(func() {
 		assert.NoError(t, client.Close(), "failed to close client connection")
@@ -4357,7 +4356,7 @@ func TestReceivePCEPMessage_OpenAfterSessionUpDoesNotDisruptSubsequentMessageHan
 
 	server, client := newTCPConnPair(t)
 	t.Cleanup(func() {
-		assert.NoError(t, server.Close(), "failed to close server connection")
+		assertCloseIgnoringClosed(t, server)
 	})
 	t.Cleanup(func() {
 		assert.NoError(t, client.Close(), "failed to close client connection")
@@ -4403,13 +4402,14 @@ func TestReceivePCEPMessage_TooManyUnknownMessagesClosesSession(t *testing.T) {
 
 	server, client := newTCPConnPair(t)
 	t.Cleanup(func() {
-		assert.NoError(t, server.Close(), "failed to close server connection")
+		assertCloseIgnoringClosed(t, server)
 	})
 	t.Cleanup(func() {
 		assert.NoError(t, client.Close(), "failed to close client connection")
 	})
 
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), server, logger.NewNop(), nil, 0)
+	ss.setState(SessionStateUp)
 
 	for i := uint32(0); i <= ss.maxUnknownMsgs; i++ {
 		writeRawPCEPMessage(t, client, pcep.MessageType(0x63), nil)
@@ -4433,7 +4433,7 @@ func TestReceivePCEPMessage_FewUnknownMessagesToleratedWithinWindow(t *testing.T
 
 	server, client := newTCPConnPair(t)
 	t.Cleanup(func() {
-		assert.NoError(t, server.Close(), "failed to close server connection")
+		assertCloseIgnoringClosed(t, server)
 	})
 	t.Cleanup(func() {
 		assert.NoError(t, client.Close(), "failed to close client connection")
@@ -4719,7 +4719,7 @@ func TestHandleSRPolicyWithPLSPID_ComputesPathFromTED(t *testing.T) {
 
 	server, client := newTCPConnPair(t)
 	t.Cleanup(func() {
-		assert.NoError(t, server.Close(), "failed to close server connection")
+		assertCloseIgnoringClosed(t, server)
 	})
 	t.Cleanup(func() {
 		assert.NoError(t, client.Close(), "failed to close client connection")
@@ -5557,7 +5557,7 @@ func TestRequestAllSRPolicyDeleted(t *testing.T) {
 
 	server, client := newTCPConnPair(t)
 	t.Cleanup(func() {
-		assert.NoError(t, server.Close(), "failed to close server connection")
+		assertCloseIgnoringClosed(t, server)
 	})
 	t.Cleanup(func() {
 		assert.NoError(t, client.Close(), "failed to close client connection")
@@ -5644,11 +5644,19 @@ func TestEstablished_SetsEstablishedAtOnceUp(t *testing.T) {
 	}
 }
 
+func assertCloseIgnoringClosed(t *testing.T, c io.Closer) {
+	t.Helper()
+
+	if err := c.Close(); err != nil {
+		assert.ErrorIs(t, err, net.ErrClosed)
+	}
+}
+
 func TestEstablished_ReturnsErrorOnlyWhenEstablishmentFails(t *testing.T) {
 	t.Parallel()
 
 	server, client := newTCPConnPair(t)
-	t.Cleanup(func() { assert.NoError(t, server.Close(), "failed to close server connection") })
+	t.Cleanup(func() { assertCloseIgnoringClosed(t, server) })
 	require.NoError(t, client.Close(), "failed to close client connection")
 
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), server, logger.NewNop(), nil, 0)
@@ -5690,7 +5698,7 @@ func TestSessionStats_SendCountersIncrementOnSuccess(t *testing.T) {
 
 	server, client := newTCPConnPair(t)
 	t.Cleanup(func() {
-		assert.NoError(t, server.Close(), "failed to close server connection")
+		assertCloseIgnoringClosed(t, server)
 		assert.NoError(t, client.Close(), "failed to close client connection")
 	})
 
@@ -5703,10 +5711,6 @@ func TestSessionStats_SendCountersIncrementOnSuccess(t *testing.T) {
 	require.NoError(t, ss.SendKeepalive())
 	require.NoError(t, readPCEPMessage(client))
 	assert.Equal(t, uint64(1), ss.Stats().KeepaliveSent)
-
-	require.NoError(t, ss.SendClose(pcep.CloseReasonNoExplanationProvided))
-	require.NoError(t, readPCEPMessage(client))
-	assert.Equal(t, uint64(1), ss.Stats().CloseSent)
 
 	require.NoError(t, ss.SendPCErr(pcepErrorTypeCapabilityNotSupported, pcepErrorValueUnassigned))
 	require.NoError(t, readPCEPMessage(client))
@@ -5730,6 +5734,11 @@ func TestSessionStats_SendCountersIncrementOnSuccess(t *testing.T) {
 	}, false))
 	require.NoError(t, readPCEPMessage(client))
 	assert.Equal(t, uint64(1), ss.Stats().PCInitiateSent)
+
+	ss.setState(SessionStateUp)
+	require.NoError(t, ss.Terminate(pcep.CloseReasonNoExplanationProvided))
+	require.NoError(t, readPCEPMessage(client))
+	assert.Equal(t, uint64(1), ss.Stats().CloseSent)
 }
 
 func TestCountReceived_IncrementsExpectedCounter(t *testing.T) {
@@ -5780,7 +5789,7 @@ func TestSessionStats_CorruptRcvdOnMalformedPCErr(t *testing.T) {
 
 	server, client := newTCPConnPair(t)
 	t.Cleanup(func() {
-		assert.NoError(t, server.Close(), "failed to close server connection")
+		assertCloseIgnoringClosed(t, server)
 		assert.NoError(t, client.Close(), "failed to close client connection")
 	})
 
@@ -5801,7 +5810,7 @@ func TestSessionStats_CorruptRcvdOnMalformedPCRpt(t *testing.T) {
 
 	server, client := newTCPConnPair(t)
 	t.Cleanup(func() {
-		assert.NoError(t, server.Close(), "failed to close server connection")
+		assertCloseIgnoringClosed(t, server)
 		assert.NoError(t, client.Close(), "failed to close client connection")
 	})
 
@@ -5822,7 +5831,7 @@ func TestSessionStats_CorruptRcvdOnMalformedCommonHeader(t *testing.T) {
 
 	server, client := newTCPConnPair(t)
 	t.Cleanup(func() {
-		assert.NoError(t, server.Close(), "failed to close server connection")
+		assertCloseIgnoringClosed(t, server)
 		assert.NoError(t, client.Close(), "failed to close client connection")
 	})
 

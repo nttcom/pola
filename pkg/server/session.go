@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nttcom/pola/pkg/cspf"
@@ -37,6 +38,9 @@ const (
 	// RFC 5440 §6.2: OpenWait and KeepWait have a fixed value of 1 minute.
 	openWaitTimer = 1 * time.Minute
 	keepWaitTimer = 1 * time.Minute
+
+	// A peer that cannot drain data for this long would miss Keepalives anyway.
+	defaultWriteTimeout = 30 * time.Second
 
 	// RFC 5440 §7.3 RECOMMENDED Keepalive frequency.
 	defaultLocalKeepalive uint8 = 30
@@ -205,9 +209,13 @@ type OpenParams struct {
 
 // Session represents a PCEP session with a PCC.
 type Session struct {
-	peerAddr          netip.Addr
-	tcpConn           net.Conn
-	sendMu            sync.Mutex
+	peerAddr     netip.Addr
+	tcpConn      net.Conn
+	sendMu       sync.Mutex
+	writeTimeout time.Duration
+	// Local Close sets closed under sendMu to prevent subsequent messages.
+	// Other termination paths close the connection to unblock in-flight writes.
+	closed            atomic.Bool
 	stateMu           sync.RWMutex
 	srpIDMu           sync.Mutex
 	srpIDHead         uint32
@@ -447,6 +455,7 @@ func NewSession(localOpen OpenParams, peerAddr netip.Addr, tcpConn net.Conn, lg 
 		localDeadTimer:         localOpen.DeadTimer,
 		openWait:               openWaitTimer,
 		keepWait:               keepWaitTimer,
+		writeTimeout:           defaultWriteTimeout,
 		createdAt:              time.Now(),
 		srpIDHead:              uint32(1),
 		srpIDMax:               math.MaxUint32,
@@ -512,6 +521,11 @@ func (ss *Session) Established() error {
 	}
 }
 
+// ErrSessionClosed is returned when sending on a terminated session.
+var ErrSessionClosed = errors.New("PCEP session closed")
+
+// sendPCEPMessage serializes writes and terminates the session on write failure,
+// since a partial write leaves the TCP stream unusable (RFC 5440 §4.2.7).
 func (ss *Session) sendPCEPMessage(message pcep.Message) error {
 	byteMessage, err := message.Serialize()
 	if err != nil {
@@ -521,11 +535,86 @@ func (ss *Session) sendPCEPMessage(message pcep.Message) error {
 	ss.sendMu.Lock()
 	defer ss.sendMu.Unlock()
 
-	if _, err := ss.tcpConn.Write(byteMessage); err != nil {
+	if ss.closed.Load() {
+		return ErrSessionClosed
+	}
+
+	if err := ss.write(byteMessage); err != nil {
+		if ss.closed.Swap(true) {
+			return ErrSessionClosed
+		}
+
+		ss.closeConn()
+
+		return err
+	}
+
+	return nil
+}
+
+// The deadline prevents a peer that stops reading from blocking other sends,
+// including Close.
+func (ss *Session) write(b []byte) error {
+	if err := ss.tcpConn.SetWriteDeadline(time.Now().Add(ss.writeTimeout)); err != nil {
+		return fmt.Errorf("set write deadline: %w", err)
+	}
+
+	if _, err := ss.tcpConn.Write(b); err != nil {
 		return fmt.Errorf("write PCEP message: %w", err)
 	}
 
 	return nil
+}
+
+// Terminate sends Close only for an established session, after any in-flight
+// message (RFC 5440 §4.2.7), and closes the connection regardless of success.
+func (ss *Session) Terminate(reason pcep.CloseReason) error {
+	defer ss.closeConn()
+
+	if ss.State() != SessionStateUp {
+		ss.closed.Store(true)
+		return nil
+	}
+
+	closeMessage := pcep.NewCloseMessage(reason)
+
+	byteMessage, err := closeMessage.Serialize()
+	if err != nil {
+		ss.closed.Store(true)
+		return fmt.Errorf("serialize PCEP Close message: %w", err)
+	}
+
+	ss.sendMu.Lock()
+	defer ss.sendMu.Unlock()
+
+	if !ss.closed.CompareAndSwap(false, true) {
+		return nil
+	}
+
+	ss.logger.Debug("Send Close Message",
+		logger.Uint8("reason", uint8(closeMessage.CloseObject.Reason)),
+		logger.String("detail", "See https://www.iana.org/assignments/pcep/pcep.xhtml#close-object-reason-field"))
+
+	if err := ss.write(byteMessage); err != nil {
+		return err
+	}
+
+	ss.stats.inc(&ss.stats.closeSent)
+
+	return nil
+}
+
+// abort terminates the session without sending Close. It does not wait on
+// sendMu, allowing an in-flight write to be interrupted.
+func (ss *Session) abort() {
+	ss.closed.Store(true)
+	ss.closeConn()
+}
+
+func (ss *Session) closeConn() {
+	if err := ss.tcpConn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+		ss.logger.Warn("failed to close TCP connection", logger.Error(err))
+	}
 }
 
 // maxLocalOpenRetries limits resends of Pola's Open after adopting a peer's
@@ -1125,23 +1214,6 @@ func (ss *Session) SendKeepalive() error {
 	return nil
 }
 
-// SendClose sends a PCEP Close message with the given reason.
-func (ss *Session) SendClose(reason pcep.CloseReason) error {
-	closeMessage := pcep.NewCloseMessage(reason)
-
-	ss.logger.Debug("Send Close Message",
-		logger.Uint8("reason", uint8(closeMessage.CloseObject.Reason)),
-		logger.String("detail", "See https://www.iana.org/assignments/pcep/pcep.xhtml#close-object-reason-field"))
-
-	if err := ss.sendPCEPMessage(closeMessage); err != nil {
-		return err
-	}
-
-	ss.stats.inc(&ss.stats.closeSent)
-
-	return nil
-}
-
 // SendPCErr sends a PCEP Error message carrying the given Error-Type and Error-value.
 func (ss *Session) SendPCErr(errorType, errorValue uint8) error {
 	pcerrMessage := pcep.NewPCErrMessage(errorType, errorValue, nil)
@@ -1160,17 +1232,20 @@ func (ss *Session) SendPCErr(errorType, errorValue uint8) error {
 	return nil
 }
 
+var errMalformedMessage = errors.New("malformed PCEP message")
+
+func (ss *Session) malformed(err error) error {
+	ss.stats.inc(&ss.stats.corruptRcvd)
+
+	return fmt.Errorf("%w: %w", errMalformedMessage, err)
+}
+
 // ReceivePCEPMessage reads and dispatches PCEP messages until the session ends.
 func (ss *Session) ReceivePCEPMessage() error {
 	for {
 		done, err := ss.receiveOnePCEPMessage()
 		if err != nil {
-			if isDeadlineExceeded(err) {
-				// DeadTimer expiry terminates the session (RFC 5440 §6.8).
-				if closeErr := ss.SendClose(pcep.CloseReasonDeadTimerExpired); closeErr != nil {
-					ss.logger.Debug("ERROR! Send Close Message", logger.Error(closeErr))
-				}
-			}
+			ss.terminateOnReceiveError(err)
 
 			return err
 		}
@@ -1178,6 +1253,25 @@ func (ss *Session) ReceivePCEPMessage() error {
 		if done {
 			return nil
 		}
+	}
+}
+
+// RFC 5440 §6.8 and Appendix A (UP state) require Close for DeadTimer
+// expiry and malformed messages. Other failures leave the connection unusable.
+func (ss *Session) terminateOnReceiveError(err error) {
+	var reason pcep.CloseReason
+
+	switch {
+	case isDeadlineExceeded(err):
+		reason = pcep.CloseReasonDeadTimerExpired
+	case errors.Is(err, errMalformedMessage):
+		reason = pcep.CloseReasonMalformedPCEPMessage
+	default:
+		return
+	}
+
+	if closeErr := ss.Terminate(reason); closeErr != nil {
+		ss.logger.Debug("ERROR! Send Close Message", logger.Error(closeErr))
 	}
 }
 
@@ -1255,8 +1349,7 @@ func (ss *Session) receivePCErr(messageLength uint16, deadline time.Time) error 
 
 	pcerrMessage := &pcep.PCErrMessage{}
 	if err := pcerrMessage.DecodeFromBytes(bytePCErrMessageBody); err != nil {
-		ss.stats.inc(&ss.stats.corruptRcvd)
-		return err
+		return ss.malformed(err)
 	}
 
 	ss.handlePCErr(pcerrMessage)
@@ -1272,9 +1365,11 @@ func (ss *Session) receiveClose(messageLength uint16, deadline time.Time) error 
 
 	closeMessage := &pcep.CloseMessage{}
 	if err := closeMessage.DecodeFromBytes(byteCloseMessageBody); err != nil {
-		ss.stats.inc(&ss.stats.corruptRcvd)
-		return err
+		return ss.malformed(err)
 	}
+
+	// RFC 5440 §6.8: no further messages may be sent after receiving Close.
+	ss.abort()
 
 	ss.logger.Debug("Received Close",
 		logger.String("reason", closeMessage.CloseObject.Reason.String()),
@@ -1309,7 +1404,7 @@ func (ss *Session) handleUnsupportedMessage(commonHeader *pcep.CommonHeader, dea
 	}
 
 	if ss.recordUnknownMessage() {
-		if err := ss.SendClose(pcep.CloseReasonTooManyUnrecognizedPCEPMessages); err != nil {
+		if err := ss.Terminate(pcep.CloseReasonTooManyUnrecognizedPCEPMessages); err != nil {
 			ss.logger.Debug("ERROR! Send Close Message", logger.Error(err))
 		}
 
@@ -1327,8 +1422,7 @@ func (ss *Session) readCommonHeader(deadline time.Time) (*pcep.CommonHeader, err
 
 	commonHeader := &pcep.CommonHeader{}
 	if err := commonHeader.DecodeFromBytes(commonHeaderBytes); err != nil {
-		ss.stats.inc(&ss.stats.corruptRcvd)
-		return nil, err
+		return nil, ss.malformed(err)
 	}
 
 	return commonHeader, nil
@@ -1384,8 +1478,7 @@ func (ss *Session) handlePCRpt(length uint16, deadline time.Time) error {
 
 	message := pcep.NewPCRptMessage()
 	if err := message.DecodeFromBytes(messageBodyBytes); err != nil {
-		ss.stats.inc(&ss.stats.corruptRcvd)
-		return err
+		return ss.malformed(err)
 	}
 
 	for _, sr := range message.StateReports {
@@ -1429,11 +1522,10 @@ func (ss *Session) handleStateReport(sr *pcep.StateReport, message *pcep.PCRptMe
 	}
 }
 
-// rejectSRPolicyAssociationWithoutCapability terminates the session when an
-// SR Policy Association is received without an exchanged SRPOLICY-CAPABILITY
-// TLV (RFC 9862 §5.1). Vendor-specific association types are not checked.
-// Pre-RFC 9862 PCCs that list SR Policy Association in ASSOC-TYPE-LIST are
-// tolerated (see pcep.SRPolicyAssociationTypeExchanged).
+// RFC 9862 §5.1 requires an exchanged SRPOLICY-CAPABILITY TLV.
+// Pre-RFC 9862 PCCs that advertise the association type in
+// ASSOC-TYPE-LIST are tolerated. Vendor-specific association types are
+// not subject to this check.
 func (ss *Session) rejectSRPolicyAssociationWithoutCapability(sr *pcep.StateReport) error {
 	hasSRPA := slices.ContainsFunc(sr.AssociationObjects, func(assoc *pcep.AssociationObject) bool {
 		return assoc != nil && assoc.AssocType == pcep.AssocTypeSRPolicyAssociation
@@ -1458,7 +1550,7 @@ func (ss *Session) rejectSRPolicyAssociationWithoutCapability(sr *pcep.StateRepo
 		ss.logger.Debug("ERROR! Send PCErr Message", logger.Error(err))
 	}
 
-	if err := ss.SendClose(pcep.CloseReasonNoExplanationProvided); err != nil {
+	if err := ss.Terminate(pcep.CloseReasonNoExplanationProvided); err != nil {
 		ss.logger.Debug("ERROR! Send Close Message", logger.Error(err))
 	}
 
@@ -1466,7 +1558,6 @@ func (ss *Session) rejectSRPolicyAssociationWithoutCapability(sr *pcep.StateRepo
 		sr.LSPObject.PlspID)
 }
 
-// rejectUnsupportedAssocTypes reports unsupported ASSOCIATION types.
 func (ss *Session) rejectUnsupportedAssocTypes(assocs []*pcep.AssociationObject) error {
 	for _, assoc := range assocs {
 		if assoc == nil || slices.Contains(acceptedAssocTypes, assoc.AssocType) {

@@ -6,6 +6,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -4017,22 +4018,20 @@ func TestDeleteSession(t *testing.T) {
 		assert.Equal(t, ReasonPCEPSessionNotFound, errInfoReason(t, err))
 	})
 
-	t.Run("close message send failure", func(t *testing.T) {
+	t.Run("close message send failure still removes the session", func(t *testing.T) {
 		t.Parallel()
-		server, client := newTCPConnPair(t)
-		t.Cleanup(func() {
-			assert.NoError(t, client.Close(), "failed to close client connection")
-		})
 
+		conn := &fakeConn{r: bytes.NewReader(nil), writeErr: errors.New("write: broken pipe")}
 		peerAddr := netip.MustParseAddr("10.0.255.1")
-		ss := NewSession(testLocalOpen(1), peerAddr, server, logger.NewNop(), nil, 0)
-		require.NoError(t, server.Close(), "failed to close server connection")
+		ss := NewSession(testLocalOpen(1), peerAddr, conn, logger.NewNop(), nil, 0)
+		ss.setState(SessionStateUp)
+		pce := &Server{sessionList: []*Session{ss}, logger: logger.NewNop()}
+		s := &APIServer{pce: pce, logger: logger.NewNop()}
 
-		s := &APIServer{pce: &Server{sessionList: []*Session{ss}}, logger: logger.NewNop()}
-		resp, err := s.DeleteSession(context.Background(), &pb.DeleteSessionRequest{PeerAddr: peerAddr.AsSlice()})
-		require.Error(t, err)
-		assert.Nil(t, resp)
-		assert.Equal(t, ReasonPCEPRequestFailed, errInfoReason(t, err))
+		_, err := s.DeleteSession(context.Background(), &pb.DeleteSessionRequest{PeerAddr: peerAddr.AsSlice()})
+		require.NoError(t, err, "the session is deleted even if the Close cannot be delivered")
+		assert.Nil(t, pce.SearchSession(peerAddr))
+		require.ErrorIs(t, ss.SendKeepalive(), ErrSessionClosed)
 	})
 
 	t.Run("success closes and removes the session", func(t *testing.T) {
@@ -4044,12 +4043,17 @@ func TestDeleteSession(t *testing.T) {
 
 		peerAddr := netip.MustParseAddr("10.0.255.1")
 		ss := NewSession(testLocalOpen(1), peerAddr, server, logger.NewNop(), nil, 0)
-		pce := &Server{sessionList: []*Session{ss}}
+		ss.setState(SessionStateUp)
+		pce := &Server{sessionList: []*Session{ss}, logger: logger.NewNop()}
 		s := &APIServer{pce: pce, logger: logger.NewNop()}
 
 		_, err := s.DeleteSession(context.Background(), &pb.DeleteSessionRequest{PeerAddr: peerAddr.AsSlice()})
 		require.NoError(t, err)
 		assert.Nil(t, pce.SearchSession(peerAddr), "expected the session to be removed from the PCE")
+
+		readCloseMessage(t, client)
+		_, err = client.Read(make([]byte, 1))
+		require.ErrorIs(t, err, io.EOF, "the TCP connection must be closed after Close")
 	})
 }
 

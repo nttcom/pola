@@ -86,6 +86,6 @@ Session states are `tcp-pending`, `open-wait`, `keep-wait`, and `up`.
 SR Policies can be provisioned only when the session is `up` and LSP-DB synchronization is `finished`.
 Synchronization finishes when the PCC sends its end-of-sync report (a PCRpt with PLSP-ID 0, RFC 8231, Section 5.6).
 
-After `pola session delete`, the PCC normally reconnects according to its own retry timer. When `polad` stops, it sends Close to every session.
+After `pola session delete`, the PCC normally reconnects according to its own retry timer. On shutdown, `polad` sends Close to every established session.
 
 See the [pola reference]({{< ref "/docs/reference/pola/session" >}}) for the output format.

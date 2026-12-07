@@ -24,30 +24,30 @@ import (
 	"github.com/nttcom/pola/pkg/table"
 )
 
-const defaultShutdownSendCloseTimeout = 2 * time.Second
+const defaultSendCloseTimeout = 2 * time.Second
 
 // Server manages PCEP sessions and server lifecycle.
 type Server struct {
-	sessionMu                sync.RWMutex
-	sessionList              []*Session
-	sessionIDs               sessionIDAllocator
-	tedMu                    sync.RWMutex
-	ted                      *table.LsTED
-	tedReady                 bool // true once the first TED snapshot has been applied
-	logger                   *logger.Logger
-	asn                      uint32
-	localKeepalive           uint8
-	localDeadTimer           uint8
-	keepaliveRangeEnabled    bool
-	minKeepalive             uint8
-	maxKeepalive             uint8
-	allowNegotiation         bool
-	listenerMu               sync.Mutex
-	listener                 tcpListener
-	closed                   bool
-	shutdownSendCloseTimeout time.Duration
-	peerStatsMu              sync.Mutex
-	peerStats                map[netip.Addr]*peerSetupStats
+	sessionMu             sync.RWMutex
+	sessionList           []*Session
+	sessionIDs            sessionIDAllocator
+	tedMu                 sync.RWMutex
+	ted                   *table.LsTED
+	tedReady              bool // true once the first TED snapshot has been applied
+	logger                *logger.Logger
+	asn                   uint32
+	localKeepalive        uint8
+	localDeadTimer        uint8
+	keepaliveRangeEnabled bool
+	minKeepalive          uint8
+	maxKeepalive          uint8
+	allowNegotiation      bool
+	listenerMu            sync.Mutex
+	listener              tcpListener
+	closed                bool
+	sendCloseTimeout      time.Duration
+	peerStatsMu           sync.Mutex
+	peerStats             map[netip.Addr]*peerSetupStats
 }
 
 // peerSetupStats counts session establishment outcomes per peer.
@@ -494,7 +494,7 @@ func (s *Server) Shutdown() error {
 	var wg sync.WaitGroup
 	for _, ss := range sessions {
 		wg.Go(func() {
-			s.gracefulCloseSession(ss)
+			s.terminateSession(ss)
 		})
 	}
 
@@ -503,36 +503,35 @@ func (s *Server) Shutdown() error {
 	return err
 }
 
-// gracefulCloseSession sends Close with a bounded wait before closing the connection.
-func (s *Server) gracefulCloseSession(ss *Session) {
+// The timeout is independent of write deadlines; closing the connection
+// unblocks a stalled Close write.
+func (s *Server) terminateSession(ss *Session) {
 	sendDone := make(chan struct{})
 	go func() {
 		defer close(sendDone)
 
-		if sendErr := ss.SendClose(pcep.CloseReasonNoExplanationProvided); sendErr != nil {
-			s.logger.Warn("failed to send PCEP close message during shutdown", logger.Error(sendErr))
+		if err := ss.Terminate(pcep.CloseReasonNoExplanationProvided); err != nil {
+			s.logger.Warn("failed to send PCEP close message", logger.String("session", ss.peerAddr.String()), logger.Error(err))
 		}
 	}()
 
-	timeout := s.shutdownSendCloseTimeout
+	timeout := s.sendCloseTimeout
 	if timeout <= 0 {
-		timeout = defaultShutdownSendCloseTimeout
+		timeout = defaultSendCloseTimeout
 	}
 
 	select {
 	case <-sendDone:
 	case <-time.After(timeout):
-		s.logger.Warn("timed out sending PCEP close message during shutdown", logger.String("session", ss.peerAddr.String()))
+		s.logger.Warn("timed out sending PCEP close message", logger.String("session", ss.peerAddr.String()))
 	}
 
 	s.closeSession(ss)
 }
 
+// Safe to call from both the teardown path and the session goroutine.
 func (s *Server) closeSession(session *Session) {
-	if err := session.tcpConn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-		s.logger.Warn("failed to close TCP connection", logger.Error(err))
-	}
-
+	session.abort()
 	session.clearSRPolicyIntents()
 
 	s.sessionMu.Lock()

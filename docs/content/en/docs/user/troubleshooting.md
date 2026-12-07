@@ -27,7 +27,7 @@ See [gRPC API]({{< ref "/docs/reference/grpc-api#errors" >}}) for error definiti
 | Reason | Typical cause | What to do |
 | ------ | ------------- | ---------- |
 | `INVALID_REQUEST` | Malformed input; headend, endpoint, or waypoint missing from the TED; address family mismatch; `endpointFamily` missing for an explicit path between dual-stack nodes; mixed SR-MPLS and SRv6 SIDs; label out of range; IPv4 with SRv6; ASN mismatch. | Read the message and compare the file with [SR Policies]({{< ref "/docs/user/sr-policies#policy-file" >}}). |
-| `PCEP_SESSION_NOT_FOUND` | No session for `pcepSessionAddr`. | Check the address with `pola session`. |
+| `PCEP_SESSION_NOT_FOUND` | No session for `pcepSessionAddr`, or it closed during the request. | Check the address with `pola session`. |
 | `PCEP_SESSION_NOT_SYNCED` | Session not `up`, or LSP-DB synchronization not `finished`. | Wait for synchronization; check the PCC. |
 | `TED_DISABLED` | Dynamic paths, router-ID endpoints, and SID validation require the TED. | Enable the TED, or use the address form with `--no-sid-validate`. |
 | `TED_NOT_SYNCED` | The TED has no nodes: synchronization is incomplete, or no BGP-LS node matches `global.ted.asn`. | Check GoBGP, its BGP-LS session, and `global.ted.asn` (`pola ted`); retry. |

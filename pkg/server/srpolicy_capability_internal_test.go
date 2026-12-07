@@ -164,7 +164,7 @@ func TestSendPCInitiate_WireEncodingFollowsNegotiatedCapabilities(t *testing.T) 
 
 			server, client := newTCPConnPair(t)
 			t.Cleanup(func() {
-				assert.NoError(t, server.Close())
+				assertCloseIgnoringClosed(t, server)
 				assert.NoError(t, client.Close())
 			})
 
@@ -311,13 +311,14 @@ func TestReceivePCEPMessage_SRPAWithoutExchangedSRPolicyCapabilityClosesSession(
 
 			server, client := newTCPConnPair(t)
 			t.Cleanup(func() {
-				assert.NoError(t, server.Close())
+				assertCloseIgnoringClosed(t, server)
 				assert.NoError(t, client.Close())
 			})
 
 			ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), server, logger.NewNop(), nil, 0)
 			ss.advertisedCapabilities = tt.localCaps
 			ss.commitPeerOpen(OpenParams{SessionID: 1, Keepalive: 30, DeadTimer: 120}, pcep.DeterminePccType(tt.peerCaps), tt.peerCaps)
+			ss.setState(SessionStateUp)
 
 			writeStateReportWithAssociation(t, client, srpaStateReport(t, 9))
 			// Prevent the test from waiting for the DeadTimer if the check is missing.
@@ -393,7 +394,7 @@ func TestReceivePCEPMessage_AcceptedAssociations(t *testing.T) {
 
 			server, client := newTCPConnPair(t)
 			t.Cleanup(func() {
-				assert.NoError(t, server.Close())
+				assertCloseIgnoringClosed(t, server)
 				assert.NoError(t, client.Close())
 			})
 
