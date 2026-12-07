@@ -2689,12 +2689,17 @@ func (ss *Session) searchSRPolicyLocked(plspID uint32) (*table.SRPolicy, bool) {
 	return nil, false
 }
 
-// SearchSRPolicy searches for an SR Policy by PLSP-ID.
+// SearchSRPolicy returns a snapshot of the SR Policy with the given PLSP-ID.
 func (ss *Session) SearchSRPolicy(plspID uint32) (*table.SRPolicy, bool) {
 	ss.srPoliciesMu.RLock()
 	defer ss.srPoliciesMu.RUnlock()
 
-	return ss.searchSRPolicyLocked(plspID)
+	p, found := ss.searchSRPolicyLocked(plspID)
+	if !found {
+		return nil, false
+	}
+
+	return cloneSRPolicy(p), true
 }
 
 // SearchPlspID returns the PLSP-ID of a registered SR Policy, along with a boolean value indicating if it was found.
@@ -2718,23 +2723,55 @@ func (ss *Session) SRPolicies() []*table.SRPolicy {
 
 	policies := make([]*table.SRPolicy, len(ss.srPolicies))
 	for i, p := range ss.srPolicies {
-		clone := *p
-
-		clone.Color = cloneUint32Ptr(p.Color)
-		clone.CandidatePath.Preference = cloneUint32Ptr(p.CandidatePath.Preference)
-		clone.SegmentList = slices.Clone(p.SegmentList)
-
-		for j, seg := range clone.SegmentList {
-			if srv6, ok := seg.(table.SegmentSRv6); ok {
-				srv6.Structure = srv6.Structure.Clone()
-				clone.SegmentList[j] = srv6
-			}
-		}
-
-		policies[i] = &clone
+		policies[i] = cloneSRPolicy(p)
 	}
 
 	return policies
+}
+
+// cloneSRPolicy returns a deep copy of p.
+func cloneSRPolicy(p *table.SRPolicy) *table.SRPolicy {
+	clone := *p
+
+	clone.Color = cloneUint32Ptr(p.Color)
+	clone.SegmentList = cloneSegments(p.SegmentList)
+	clone.CandidatePath.Preference = cloneUint32Ptr(p.CandidatePath.Preference)
+
+	if d := p.CandidatePath.Dynamic; d != nil {
+		dc := *d
+		dc.Waypoints = slices.Clone(d.Waypoints)
+		clone.CandidatePath.Dynamic = &dc
+	}
+
+	if e := p.CandidatePath.Explicit; e != nil {
+		clone.CandidatePath.Explicit = &table.ExplicitPath{SegmentList: cloneSegments(e.SegmentList)}
+	}
+
+	return &clone
+}
+
+func cloneSegments(segs []table.Segment) []table.Segment {
+	if segs == nil {
+		return nil
+	}
+
+	out := slices.Clone(segs)
+
+	for i, seg := range out {
+		switch v := seg.(type) {
+		case table.SegmentSRv6:
+			v.Structure = v.Structure.Clone()
+			v.LocalIfaceID = cloneUint32Ptr(v.LocalIfaceID)
+			v.RemoteIfaceID = cloneUint32Ptr(v.RemoteIfaceID)
+			out[i] = v
+		case table.SegmentSRMPLS:
+			v.LocalIfaceID = cloneUint32Ptr(v.LocalIfaceID)
+			v.RemoteIfaceID = cloneUint32Ptr(v.RemoteIfaceID)
+			out[i] = v
+		}
+	}
+
+	return out
 }
 
 func cloneUint32Ptr(v *uint32) *uint32 {

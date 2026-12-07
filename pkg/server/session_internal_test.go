@@ -207,7 +207,7 @@ func TestHandleStateReportKeepsExplicitPath(t *testing.T) {
 
 	policy, found := ss.SearchSRPolicy(report.LSPObject.PlspID)
 	require.True(t, found)
-	assert.Same(t, explicit, policy.CandidatePath.Explicit)
+	assert.Equal(t, explicit, policy.CandidatePath.Explicit)
 	assert.Len(t, policy.SegmentList, 2, "reported segments are registered as-is")
 }
 
@@ -229,6 +229,64 @@ func TestSRPolicies_SnapshotSegmentListIsIndependent(t *testing.T) {
 	got, found := ss.SearchSRPolicy(sr.LSPObject.PlspID)
 	require.True(t, found, "SR Policy reported by the PCC was not registered")
 	assert.Equal(t, want, got.SegmentList[0], "mutating the snapshot's SegmentList changed the session's SR Policy")
+}
+
+func TestSearchSRPolicy_SnapshotIsIndependent(t *testing.T) {
+	t.Parallel()
+
+	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), nil, 0)
+	require.NoError(t, ss.RegisterSRPolicy(newTestStateReport(t, 1, 0)))
+
+	ifaceID := uint32(7)
+	color := uint32(10)
+	pref := uint32(20)
+
+	ss.srPoliciesMu.Lock()
+	p := ss.srPolicies[0]
+	p.Color = &color
+	p.CandidatePath.Preference = &pref
+	p.CandidatePath.Dynamic = &table.DynamicPath{Waypoints: []table.Waypoint{{RouterID: "r1"}}}
+	p.CandidatePath.Explicit = &table.ExplicitPath{SegmentList: []table.Segment{
+		table.SegmentSRv6{Structure: &table.SIDStructure{}, LocalIfaceID: &ifaceID},
+	}}
+	p.SegmentList = []table.Segment{
+		table.SegmentSRv6{Structure: &table.SIDStructure{}, LocalIfaceID: &ifaceID},
+		table.SegmentSRMPLS{LocalIfaceID: &ifaceID},
+	}
+	ss.srPoliciesMu.Unlock()
+
+	snap, found := ss.SearchSRPolicy(1)
+	require.True(t, found)
+
+	*snap.Color = 99
+	*snap.CandidatePath.Preference = 99
+	snap.CandidatePath.Dynamic.Waypoints[0].RouterID = "x"
+	snap.CandidatePath.Explicit.SegmentList[0] = table.NewSegmentSRMPLS(1)
+
+	srv6, ok := snap.SegmentList[0].(table.SegmentSRv6)
+	require.True(t, ok)
+
+	srv6.Structure.LocalBlock = 99
+	*srv6.LocalIfaceID = 99
+
+	mpls, ok := snap.SegmentList[1].(table.SegmentSRMPLS)
+	require.True(t, ok)
+
+	*mpls.LocalIfaceID = 99
+	snap.SegmentList[0] = nil
+	snap.Name = "changed"
+
+	ss.srPoliciesMu.RLock()
+	defer ss.srPoliciesMu.RUnlock()
+
+	live := ss.srPolicies[0]
+	assert.Equal(t, uint32(10), *live.Color)
+	assert.Equal(t, uint32(20), *live.CandidatePath.Preference)
+	assert.Equal(t, "r1", live.CandidatePath.Dynamic.Waypoints[0].RouterID)
+	assert.IsType(t, table.SegmentSRv6{}, live.CandidatePath.Explicit.SegmentList[0])
+	assert.Equal(t, uint32(7), ifaceID)
+	assert.Zero(t, live.SegmentList[0].(table.SegmentSRv6).Structure.LocalBlock)
+	assert.NotEqual(t, "changed", live.Name)
 }
 
 func TestSRPolicies_SnapshotColorAndPreferenceAreIndependent(t *testing.T) {
@@ -4794,7 +4852,7 @@ func TestHandleSRPolicyWithPLSPID_RejectedPCUpdKeepsStoredCandidatePath(t *testi
 	policy, found := ss.SearchSRPolicy(1)
 	require.True(t, found)
 	assert.Equal(t, []table.Segment{table.NewSegmentSRMPLS(16002), table.NewSegmentSRMPLS(16003)}, policy.SegmentList)
-	assert.Same(t, dyn, policy.CandidatePath.Dynamic)
+	assert.Equal(t, dyn, policy.CandidatePath.Dynamic)
 	assert.Equal(t, uint64(0), ss.Stats().UpdSent)
 }
 
