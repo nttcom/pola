@@ -5,21 +5,18 @@ weight: 40
 description: How PCCs connect to Pola, timer settings, Keepalive negotiation, and session inspection.
 ---
 
-Pola listens for PCEP connections on `global.pcep.address` and `global.pcep.port`. Configure each PCC to connect to that address.
+Pola listens for PCEP connections on `global.pcep.address` and `global.pcep.port`.
+Configure each PCC to connect to that address.
 Pola accepts one session per peer address; another connection from the same address is answered with PCErr 9/1 and closed.
+On Linux, the connection can also be protected with TCP-MD5; see [Configuration]({{< ref "/docs/reference/polad/configuration#tcp-md5" >}}).
 
 ## Timers Pola advertises
 
 `keepalive` and `deadTimer` under `global.pcep` are the values Pola advertises in its Open message (RFC 5440, Section 7.3).
+Their defaults and constraints are in [Configuration]({{< ref "/docs/reference/polad/configuration#timers" >}}).
 
-| Key | Default | Rule |
-| --- | ------- | ---- |
-| `keepalive` | `30` | 0-255 seconds. `0` disables Keepalive transmission. |
-| `deadTimer` | 4 x `keepalive`, capped at 255 | `0` or greater than `keepalive`. Must be `0` if `keepalive` is `0`. Because of the cap, `keepalive: 255` requires `deadTimer: 0`. |
-
-Pola sends Keepalives every `keepalive` seconds, or every `deadTimer / 4` seconds if that is shorter, with a minimum interval of 1 second.
-If `deadTimer` is `0`, it uses `keepalive`.
-If `keepalive` is `0`, it sends no Keepalives.
+Pola sends no Keepalives if `keepalive` is `0`.
+Otherwise, it sends them every `keepalive` seconds, or every `deadTimer / 4` seconds if `deadTimer` is nonzero and that is shorter, with a minimum interval of 1 second.
 
 ```yaml
 global:
@@ -34,21 +31,25 @@ global:
 
 Pola closes the session with Close reason "DeadTimer expired" if no message arrives within the peer's advertised DeadTimer.
 
-Pola does not time out the session if the peer advertises a Keepalive or DeadTimer of `0`.
-A Keepalive of `0` also disables DeadTimer processing, even if the DeadTimer is nonzero.
+Pola does not time out the session if the peer advertises a DeadTimer of `0`, or a Keepalive of `0` (even with a nonzero DeadTimer).
 
-## Validating the peer's Keepalive
+## Validating the peer's timers
 
-`minKeepalive` sets the lower bound and `maxKeepalive` sets the upper bound for the Keepalive in a peer's Open. Each bound is optional: the lower bound defaults to 0 and the upper bound to 255.
-Omit both to disable the check.
+`minKeepalive` and `maxKeepalive` bound the Keepalive in a peer's Open; `minDeadTimer` and `maxDeadTimer` bound its DeadTimer (RFC 5440 section 8.1).
+Each bound is optional, defaulting to 0 for minimums and 255 for maximums.
+`0` is an ordinary number, as in RFC 9826: `minKeepalive: 10` rejects a peer Keepalive of 0, while `maxKeepalive: 60` alone still accepts it.
 
-A peer's Open is also unacceptable if its DeadTimer is nonzero and not greater than its nonzero Keepalive.
+A peer's Open is acceptable if all of these hold:
+
+- Its Keepalive is within `minKeepalive`..`maxKeepalive`.
+- If its Keepalive is 0, its DeadTimer is ignored (RFC 5440 section 7.3).
+- Otherwise its DeadTimer is 0, which Pola treats as "no DeadTimer", or greater than its Keepalive. The DeadTimer must also be within `minDeadTimer`..`maxDeadTimer`, so a DeadTimer of 0 is rejected when `minDeadTimer` is above 0.
 
 `allowNegotiation` (default `true`) decides what Pola does with an unacceptable Open:
 
 | Value | Behavior |
 | ----- | -------- |
-| `true` | Pola sends PCErr 1/4 proposing a Keepalive clamped to the configured range and a DeadTimer of four times that value, capped at 255 (`0` when the Keepalive is 255). If the peer's next Open is still unacceptable, Pola sends PCErr 1/5 and closes the session. |
+| `true` | Pola sends PCErr 1/4 proposing a Keepalive within `minKeepalive`..`maxKeepalive` and a DeadTimer within `minDeadTimer`..`maxDeadTimer` that is greater than the Keepalive. It targets a DeadTimer of four times the Keepalive. If the DeadTimer range leaves no room, Pola lowers the Keepalive. The proposal always passes Pola's own checks. If the peer's next Open is still unacceptable, Pola sends PCErr 1/5 and closes the session. |
 | `false` | Pola sends PCErr 1/3 and closes the session. |
 
 ```yaml
@@ -58,10 +59,14 @@ global:
     port: 4189
     minKeepalive: 10
     maxKeepalive: 60
+    minDeadTimer: 40
+    maxDeadTimer: 240
     allowNegotiation: true
 ```
 
-Pola accepts a PCErr 1/4 proposal for its own Open only if the proposed values satisfy the same rules, including the `minKeepalive`/`maxKeepalive` range.
+Pola accepts a PCErr 1/4 proposal only if both timers satisfy the peer timer bounds and Pola's advertised timer rules.
+A nonzero Keepalive requires a DeadTimer greater than it.
+If the proposed Keepalive is 0, Pola advertises DeadTimer 0 regardless of the proposed DeadTimer (RFC 5440 section 7.3).
 For the full negotiation, see [Session State Machine]({{< ref "/docs/developer/session-state-machine" >}}).
 
 ## Capabilities
@@ -70,7 +75,8 @@ Pola advertises the Stateful PCE capability with support for LSP updates and ins
 
 Pola refuses the session if the PCC's `PATH-SETUP-TYPE-CAPABILITY` lists no path setup type (PCErr 10/11) or none that Pola supports (PCErr 21/2).
 
-Pola does not track delegation. It ignores the D flag in PCC reports and sets D in every PCInitiate and PCUpd it sends.
+Pola does not track delegation.
+It ignores the D flag in PCC reports and sets D in every PCInitiate and PCUpd it sends.
 Pola answers stateless PCReq messages with PCErr 2/0.
 
 ## Inspecting and closing sessions
@@ -86,6 +92,7 @@ Session states are `tcp-pending`, `open-wait`, `keep-wait`, and `up`.
 SR Policies can be provisioned only when the session is `up` and LSP-DB synchronization is `finished`.
 Synchronization finishes when the PCC sends its end-of-sync report (a PCRpt with PLSP-ID 0, RFC 8231, Section 5.6).
 
-After `pola session delete`, the PCC normally reconnects according to its own retry timer. On shutdown, `polad` sends Close to every established session.
+After `pola session delete`, the PCC normally reconnects according to its own retry timer.
+On shutdown, `polad` sends Close to every established session.
 
 See the [pola reference]({{< ref "/docs/reference/pola/session" >}}) for the output format.

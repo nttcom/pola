@@ -44,7 +44,7 @@ your controller -- gRPC -->  polad  <--- PCEP ---  PCC (router)
 
 - Pola is a PCE only. PCCs connect to Pola; Pola never connects to a PCC.
 - Stateless path computation (PCReq/PCRep) is not supported.
-- There is no TLS or authentication on the PCEP listener, the gRPC API, or the GoBGP connection.
+- The PCEP listener supports TCP-MD5 (Linux only) but not TLS or TCP-AO. The gRPC API and the GoBGP connection have no TLS or authentication.
 - SR Policy state is held in memory and is relearned from PCCs after a restart.
 - CSPF optimizes a single metric and supports no other constraints (bandwidth, affinity, SRLG, disjointness).
 

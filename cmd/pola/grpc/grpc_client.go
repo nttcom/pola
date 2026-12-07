@@ -325,6 +325,7 @@ type Session struct {
 	LocalCapabilities []Capability    `json:"LocalCapabilities"`
 	PeerCapabilities  []Capability    `json:"PeerCapabilities"`
 	Initiator         string          `json:"Initiator"`
+	TransportAuth     string          `json:"TransportAuth"`
 	SyncState         string          `json:"SyncState"`
 	CreatedAt         time.Time       `json:"CreatedAt"`
 	EstablishedAt     time.Time       `json:"EstablishedAt"`
@@ -441,6 +442,7 @@ func sessionFromPB(pbss *pb.Session) (Session, error) {
 	}
 
 	ss.Initiator = initiatorFromPB(pbss.GetInitiator())
+	ss.TransportAuth = transportAuthFromPB(pbss.GetTransportAuth())
 
 	ss.SyncState = syncStateFromPB(pbss.GetSyncState())
 	if n := pbss.GetCreatedAtUnixNano(); n != 0 {
@@ -459,7 +461,17 @@ func sessionFromPB(pbss *pb.Session) (Session, error) {
 	return ss, nil
 }
 
-// initiatorFromPB converts a gRPC SessionInitiator to its CLI/JSON display value.
+func transportAuthFromPB(auth pb.TransportAuth) string {
+	switch auth {
+	case pb.TransportAuth_TRANSPORT_AUTH_NONE:
+		return "none"
+	case pb.TransportAuth_TRANSPORT_AUTH_TCP_MD5:
+		return "tcp-md5"
+	default:
+		return unknownDisplayValue
+	}
+}
+
 func initiatorFromPB(initiator pb.SessionInitiator) string {
 	switch initiator {
 	case pb.SessionInitiator_SESSION_INITIATOR_LOCAL:
@@ -471,7 +483,6 @@ func initiatorFromPB(initiator pb.SessionInitiator) string {
 	}
 }
 
-// sessionStateFromPB converts a gRPC SessionState to its CLI/JSON display value.
 func sessionStateFromPB(state pb.SessionState) string {
 	switch state {
 	case pb.SessionState_SESSION_STATE_UP:

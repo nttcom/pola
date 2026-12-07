@@ -9,12 +9,15 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
+	"strconv"
 
 	"gopkg.in/yaml.v3"
 
 	"github.com/nttcom/pola/pkg/logger"
 	"github.com/nttcom/pola/pkg/packet/pcep"
+	"github.com/nttcom/pola/pkg/tcpmd5"
 )
 
 // PCEP holds the configuration for PCEP protocol settings.
@@ -25,7 +28,17 @@ type PCEP struct {
 	DeadTimer        *uint8 `yaml:"deadTimer"`
 	MinKeepalive     *uint8 `yaml:"minKeepalive"`
 	MaxKeepalive     *uint8 `yaml:"maxKeepalive"`
+	MinDeadTimer     *uint8 `yaml:"minDeadTimer"`
+	MaxDeadTimer     *uint8 `yaml:"maxDeadTimer"`
 	AllowNegotiation *bool  `yaml:"allowNegotiation"`
+	// TCPMD5 lists per-peer TCP-MD5 keys (RFC 5440 §10.2).
+	TCPMD5 []TCPMD5 `yaml:"tcpMD5"`
+}
+
+// TCPMD5 holds a peer address and its shared key.
+type TCPMD5 struct {
+	Address string `yaml:"address"`
+	Key     string `yaml:"key"`
 }
 
 // GRPCServer holds the configuration for the gRPC server.
@@ -102,15 +115,68 @@ func ReadConfigFile(configFile string) (Config, error) {
 // RFC 5440 §7.3 default Keepalive.
 const defaultKeepalive uint8 = 30
 
-func (p PCEP) validate() []error {
+// TimerPolicy returns the peer timer acceptance policy.
+func (p PCEP) TimerPolicy() (pcep.TimerPolicy, error) {
+	tp, err := pcep.NewTimerPolicy(p.MinKeepalive, p.MaxKeepalive, p.MinDeadTimer, p.MaxDeadTimer)
+	if err != nil {
+		return tp, fmt.Errorf("timer bounds: %w", err)
+	}
+
+	return tp, nil
+}
+
+func (p PCEP) tcpMD5Peers() ([]tcpmd5.Peer, error) {
+	var errs []error
+
+	peers := make([]tcpmd5.Peer, 0, len(p.TCPMD5))
+
+	for i, e := range p.TCPMD5 {
+		peer, err := tcpmd5.NewPeer(e.Address, e.Key)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("tcpMD5[%d]: %w", i, err))
+			continue
+		}
+
+		peers = append(peers, peer)
+	}
+
+	if listen, err := netip.ParseAddr(p.Address); err == nil {
+		if err := tcpmd5.Validate(listen, peers); err != nil {
+			errs = append(errs, fmt.Errorf("tcpMD5: %w", err))
+		}
+	}
+
+	return peers, errors.Join(errs...)
+}
+
+// validatePort validates a decimal TCP port in 1-65535.
+func validatePort(name, port string) error {
+	if port == "" {
+		return fmt.Errorf("%s is required", name)
+	}
+
+	for _, r := range port {
+		if r < '0' || r > '9' {
+			return fmt.Errorf("%s %q must be a decimal number in 1-65535", name, port)
+		}
+	}
+
+	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+		return fmt.Errorf("%s %q must be a decimal number in 1-65535", name, port)
+	}
+
+	return nil
+}
+
+func (p PCEP) validate() ([]tcpmd5.Peer, []error) {
 	var errs []error
 
 	if p.Address == "" {
 		errs = append(errs, errors.New("global.pcep.address is required"))
 	}
 
-	if p.Port == "" {
-		errs = append(errs, errors.New("global.pcep.port is required"))
+	if err := validatePort("global.pcep.port", p.Port); err != nil {
+		errs = append(errs, err)
 	}
 
 	keepalive := defaultKeepalive
@@ -122,21 +188,20 @@ func (p PCEP) validate() []error {
 		errs = append(errs, fmt.Errorf("global.pcep.%w", err))
 	}
 
-	if p.MinKeepalive != nil && p.MaxKeepalive != nil && *p.MinKeepalive > *p.MaxKeepalive {
-		errs = append(errs, errors.New("global.pcep.minKeepalive must be <= global.pcep.maxKeepalive"))
+	if _, err := p.TimerPolicy(); err != nil {
+		errs = append(errs, fmt.Errorf("global.pcep.%w", err))
 	}
 
-	return errs
+	peers, err := p.tcpMD5Peers()
+	if err != nil {
+		errs = append(errs, fmt.Errorf("global.pcep.%w", err))
+	}
+
+	return peers, errs
 }
 
-// validateTED checks the TED configuration and, when TED sources a backend
-// such as gobgp, the corresponding backend client settings.
 func (g Global) validateTED() []error {
-	if g.TED == nil {
-		return []error{errors.New("global.ted is required")}
-	}
-
-	if !g.TED.Enable {
+	if g.TED == nil || !g.TED.Enable {
 		return nil
 	}
 
@@ -155,8 +220,8 @@ func (g Global) validateTED() []error {
 			errs = append(errs, errors.New("global.gobgp.grpcClient.address is required when global.ted.source is gobgp"))
 		}
 
-		if g.GoBGP.GRPCClient.Port == "" {
-			errs = append(errs, errors.New("global.gobgp.grpcClient.port is required when global.ted.source is gobgp"))
+		if err := validatePort("global.gobgp.grpcClient.port", g.GoBGP.GRPCClient.Port); err != nil {
+			errs = append(errs, err)
 		}
 	case "":
 		// already reported above
@@ -167,16 +232,22 @@ func (g Global) validateTED() []error {
 	return errs
 }
 
-// Validate checks the configuration.
-func (c *Config) Validate() error {
-	errs := c.Global.PCEP.validate()
+// Validated contains values parsed during configuration validation.
+type Validated struct {
+	LogLevel logger.Level
+	TCPMD5   []tcpmd5.Peer
+}
+
+// Validate validates the configuration and returns its parsed values.
+func (c *Config) Validate() (Validated, error) {
+	tcpMD5, errs := c.Global.PCEP.validate()
 
 	if c.Global.GRPCServer.Address == "" {
 		errs = append(errs, errors.New("global.grpcServer.address is required"))
 	}
 
-	if c.Global.GRPCServer.Port == "" {
-		errs = append(errs, errors.New("global.grpcServer.port is required"))
+	if err := validatePort("global.grpcServer.port", c.Global.GRPCServer.Port); err != nil {
+		errs = append(errs, err)
 	}
 
 	if c.Global.Log.Path == "" {
@@ -187,11 +258,16 @@ func (c *Config) Validate() error {
 		errs = append(errs, errors.New("global.log.name is required"))
 	}
 
-	if _, err := logger.ParseLevel(c.Global.Log.Level); err != nil {
+	logLevel, err := logger.ParseLevel(c.Global.Log.Level)
+	if err != nil {
 		errs = append(errs, fmt.Errorf("global.log.level: %w", err))
 	}
 
 	errs = append(errs, c.Global.validateTED()...)
 
-	return errors.Join(errs...)
+	if err := errors.Join(errs...); err != nil {
+		return Validated{}, err
+	}
+
+	return Validated{LogLevel: logLevel, TCPMD5: tcpMD5}, nil
 }

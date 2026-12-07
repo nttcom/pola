@@ -70,6 +70,7 @@ Session #0: 192.0.2.1
 ```
 
 - `State` is `tcp-pending`, `open-wait`, `keep-wait`, or `up`. `LSP-DB Sync` is `pending`, `ongoing`, or `finished`.
+- `Transport` shows `auth=tcp-md5` for peers covered by a [`pcep.tcpMD5`]({{< ref "/docs/reference/polad/configuration#tcp-md5" >}}) entry, and `auth=none` otherwise.
 - `Timers`: `Local` and `Peer` are the values advertised by Pola and the PCC, respectively. `Effective` is the Keepalive interval Pola uses and the DeadTimer value after which it gives up on the peer; it is shown only for `up` sessions (`-` otherwise). `disabled` means 0.
 - `Capabilities` compares the capabilities advertised in the two Open messages. `Common` lists those advertised by both sides. TLVs without a typed representation in the gRPC API appear under `Unrecognized TLVs`. This includes SRPOLICY-CAPABILITY (type 71). `[sub-TLV of PATH-SETUP-TYPE-CAPABILITY]` identifies a TLV carried inside `PATH-SETUP-TYPE-CAPABILITY`.
 - `Stats` are the message counters defined in RFC 9826, with `Open` and `Close` added by Pola. `Session Setup` counts establishment attempts from this peer and persists across reconnections.

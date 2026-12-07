@@ -58,6 +58,14 @@ func toPBSessionState(state SessionState) pb.SessionState {
 	}
 }
 
+func toPBTransportAuth(tcpMD5 bool) pb.TransportAuth {
+	if tcpMD5 {
+		return pb.TransportAuth_TRANSPORT_AUTH_TCP_MD5
+	}
+
+	return pb.TransportAuth_TRANSPORT_AUTH_NONE
+}
+
 func toPBInitiator(initiator SessionInitiator) pb.SessionInitiator {
 	switch initiator {
 	case SessionInitiatorLocal:
@@ -234,6 +242,7 @@ func (s *APIServer) buildPBSession(pcepSession *Session, includeStats bool) *pb.
 		PeerCapabilities:  dedupCapabilities(s.logger, "received", snap.receivedPccCapabilities),
 		Initiator:         toPBInitiator(snap.initiator),
 		SyncState:         toPBSyncState(snap.syncState),
+		TransportAuth:     toPBTransportAuth(pcepSession.tcpMD5),
 	}
 
 	if snap.localOpen != nil {

@@ -163,7 +163,7 @@ func newSessionView(ss grpc.Session, detail bool) sessionView {
 		Role:         sessionRole(ss.LocalCapabilities),
 		SessionID:    sessionIDView{Local: ss.LocalSessionID, Peer: ss.PeerSessionID},
 		Timers:       timersViewFrom(ss.LocalTimers, ss.PeerTimers, ss.EffectiveTimers),
-		Transport:    transportView{Protocol: "tcp", Auth: "none"},
+		Transport:    transportView{Protocol: "tcp", Auth: ss.TransportAuth},
 		Capabilities: buildCapabilitiesView(ss.LocalCapabilities, ss.PeerCapabilities),
 	}
 

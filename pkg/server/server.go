@@ -22,32 +22,32 @@ import (
 
 	"github.com/nttcom/pola/pkg/packet/pcep"
 	"github.com/nttcom/pola/pkg/table"
+	"github.com/nttcom/pola/pkg/tcpmd5"
 )
 
 const defaultSendCloseTimeout = 2 * time.Second
 
 // Server manages PCEP sessions and server lifecycle.
 type Server struct {
-	sessionMu             sync.RWMutex
-	sessionList           []*Session
-	sessionIDs            sessionIDAllocator
-	tedMu                 sync.RWMutex
-	ted                   *table.LsTED
-	tedReady              bool // true once the first TED snapshot has been applied
-	logger                *logger.Logger
-	asn                   uint32
-	localKeepalive        uint8
-	localDeadTimer        uint8
-	keepaliveRangeEnabled bool
-	minKeepalive          uint8
-	maxKeepalive          uint8
-	allowNegotiation      bool
-	listenerMu            sync.Mutex
-	listener              tcpListener
-	closed                bool
-	sendCloseTimeout      time.Duration
-	peerStatsMu           sync.Mutex
-	peerStats             map[netip.Addr]*peerSetupStats
+	sessionMu        sync.RWMutex
+	sessionList      []*Session
+	sessionIDs       sessionIDAllocator
+	tedMu            sync.RWMutex
+	ted              *table.LsTED
+	tedReady         bool // true after the first TED snapshot
+	logger           *logger.Logger
+	asn              uint32
+	localKeepalive   uint8
+	localDeadTimer   uint8
+	timerPolicy      pcep.TimerPolicy
+	allowNegotiation bool
+	tcpMD5           []tcpmd5.Peer
+	listenerMu       sync.Mutex
+	listener         net.Listener
+	closed           bool
+	sendCloseTimeout time.Duration
+	peerStatsMu      sync.Mutex
+	peerStats        map[netip.Addr]*peerSetupStats
 }
 
 // peerSetupStats counts session establishment outcomes per peer.
@@ -77,11 +77,6 @@ func (a *sessionIDAllocator) allocate(peerAddr netip.Addr) uint8 {
 	a.next[peerAddr] = id + 1
 
 	return id
-}
-
-type tcpListener interface {
-	AcceptTCP() (*net.TCPConn, error)
-	Close() error
 }
 
 // TED returns the current TED snapshot.
@@ -141,31 +136,15 @@ type PCEOptions struct {
 	DeadTimer        *uint8
 	MinKeepalive     *uint8
 	MaxKeepalive     *uint8
+	MinDeadTimer     *uint8
+	MaxDeadTimer     *uint8
 	AllowNegotiation *bool
+	TCPMD5           []tcpmd5.Peer
 }
 
-func resolveKeepaliveRange(minKeepalive, maxKeepalive *uint8) (lo, hi uint8, enabled bool) {
-	if minKeepalive == nil && maxKeepalive == nil {
-		return 0, 0, false
-	}
-
-	hi = math.MaxUint8
-
-	if minKeepalive != nil {
-		lo = *minKeepalive
-	}
-
-	if maxKeepalive != nil {
-		hi = *maxKeepalive
-	}
-
-	return lo, hi, true
-}
-
-// validatePCEOptions validates timer constraints before starting the server.
-func validatePCEOptions(o *PCEOptions) error {
+func resolveOptions(o *PCEOptions) (timerPolicy pcep.TimerPolicy, err error) {
 	if o == nil {
-		return errors.New("PCEOptions must not be nil")
+		return timerPolicy, errors.New("PCEOptions must not be nil")
 	}
 
 	keepalive := defaultLocalKeepalive
@@ -174,14 +153,26 @@ func validatePCEOptions(o *PCEOptions) error {
 	}
 
 	if err := pcep.ValidateTimers(keepalive, o.DeadTimer); err != nil {
-		return err
+		return timerPolicy, err
 	}
 
-	if o.MinKeepalive != nil && o.MaxKeepalive != nil && *o.MinKeepalive > *o.MaxKeepalive {
-		return errors.New("MinKeepalive must be <= MaxKeepalive")
+	timerPolicy, err = pcep.NewTimerPolicy(o.MinKeepalive, o.MaxKeepalive, o.MinDeadTimer, o.MaxDeadTimer)
+	if err != nil {
+		return timerPolicy, fmt.Errorf("timer bounds: %w", err)
 	}
 
-	return nil
+	if len(o.TCPMD5) > 0 {
+		listen, err := netip.ParseAddr(o.PCEPAddr)
+		if err != nil {
+			return timerPolicy, fmt.Errorf("failed to parse address %s: %w", o.PCEPAddr, err)
+		}
+
+		if err := tcpmd5.Validate(listen, o.TCPMD5); err != nil {
+			return timerPolicy, fmt.Errorf("tcpMD5: %w", err)
+		}
+	}
+
+	return timerPolicy, nil
 }
 
 func resolveLocalTimers(keepalive, deadTimer *uint8) (localKeepalive, localDeadTimer uint8) {
@@ -199,7 +190,8 @@ func resolveLocalTimers(keepalive, deadTimer *uint8) (localKeepalive, localDeadT
 
 // NewPCE starts the PCEP and gRPC servers.
 func NewPCE(ctx context.Context, o *PCEOptions, lg *logger.Logger, tedElemsChan chan []table.TEDElem) Error {
-	if err := validatePCEOptions(o); err != nil {
+	timerPolicy, err := resolveOptions(o)
+	if err != nil {
 		return Error{Server: "config", Error: err}
 	}
 
@@ -207,18 +199,16 @@ func NewPCE(ctx context.Context, o *PCEOptions, lg *logger.Logger, tedElemsChan 
 	defer cancel()
 
 	localKeepalive, localDeadTimer := resolveLocalTimers(o.Keepalive, o.DeadTimer)
-	minKeepalive, maxKeepalive, keepaliveRangeEnabled := resolveKeepaliveRange(o.MinKeepalive, o.MaxKeepalive)
 	allowNegotiation := o.AllowNegotiation == nil || *o.AllowNegotiation
 
 	s := &Server{
-		logger:                lg,
-		asn:                   o.ASN,
-		localKeepalive:        localKeepalive,
-		localDeadTimer:        localDeadTimer,
-		keepaliveRangeEnabled: keepaliveRangeEnabled,
-		minKeepalive:          minKeepalive,
-		maxKeepalive:          maxKeepalive,
-		allowNegotiation:      allowNegotiation,
+		logger:           lg,
+		asn:              o.ASN,
+		localKeepalive:   localKeepalive,
+		localDeadTimer:   localDeadTimer,
+		timerPolicy:      timerPolicy,
+		allowNegotiation: allowNegotiation,
+		tcpMD5:           o.TCPMD5,
 	}
 	if o.TEDEnable {
 		s.setTED(&table.LsTED{
@@ -238,7 +228,7 @@ func NewPCE(ctx context.Context, o *PCEOptions, lg *logger.Logger, tedElemsChan 
 	resultChan := make(chan result, 2)
 
 	go func() {
-		resultChan <- result{server: "pcep", err: s.Serve(o.PCEPAddr, o.PCEPPort)}
+		resultChan <- result{server: "pcep", err: s.Serve(ctx, o.PCEPAddr, o.PCEPPort)}
 	}()
 
 	go func() {
@@ -311,8 +301,8 @@ func parseListenAddrPort(address, port string) (netip.AddrPort, error) {
 	return netip.AddrPortFrom(a, uint16(p)), nil
 }
 
-func parseRemoteAddr(tcpConn *net.TCPConn) (netip.Addr, error) {
-	remoteAddrStr := tcpConn.RemoteAddr().String()
+func parseRemoteAddr(conn net.Conn) (netip.Addr, error) {
+	remoteAddrStr := conn.RemoteAddr().String()
 
 	addrPort, err := netip.ParseAddrPort(remoteAddrStr)
 	if err != nil {
@@ -324,8 +314,9 @@ func parseRemoteAddr(tcpConn *net.TCPConn) (netip.Addr, error) {
 	return addrPort.Addr().Unmap(), nil
 }
 
-// Serve starts the PCEP server on the specified address and port.
-func (s *Server) Serve(address, port string) error {
+// Serve starts the PCEP server. ctx applies only to listener setup;
+// Shutdown stops the accept loop.
+func (s *Server) Serve(ctx context.Context, address, port string) error {
 	localAddr, err := parseListenAddrPort(address, port)
 	if err != nil {
 		return err
@@ -333,7 +324,9 @@ func (s *Server) Serve(address, port string) error {
 
 	s.logger.Info("start listening on PCEP port", logger.String("address", localAddr.String()))
 
-	l, err := net.ListenTCP("tcp", net.TCPAddrFromAddrPort(localAddr))
+	lc := net.ListenConfig{Control: tcpmd5.Control(s.tcpMD5)}
+
+	l, err := lc.Listen(ctx, listenNetwork(len(s.tcpMD5) > 0, localAddr.Addr()), localAddr.String())
 	if err != nil {
 		return fmt.Errorf("failed to listen on PCEP port %s: %w", localAddr.String(), err)
 	}
@@ -341,7 +334,17 @@ func (s *Server) Serve(address, port string) error {
 	return s.acceptLoop(l)
 }
 
-func (s *Server) acceptLoop(l tcpListener) error {
+// listenNetwork selects tcp4 for IPv4 TCP-MD5 listeners because a dual-stack
+// socket rejects AF_INET TCP-MD5 keys.
+func listenNetwork(hasTCPMD5 bool, addr netip.Addr) string {
+	if hasTCPMD5 && addr.Unmap().Is4() {
+		return "tcp4"
+	}
+
+	return "tcp"
+}
+
+func (s *Server) acceptLoop(l net.Listener) error {
 	s.listenerMu.Lock()
 	if s.closed {
 		// Shutdown ran before the listener was registered; don't accept connections.
@@ -368,7 +371,7 @@ func (s *Server) acceptLoop(l tcpListener) error {
 	}()
 
 	for {
-		tcpConn, err := l.AcceptTCP()
+		conn, err := l.Accept()
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
 				return nil
@@ -377,20 +380,20 @@ func (s *Server) acceptLoop(l tcpListener) error {
 			return fmt.Errorf("failed to accept TCP connection: %w", err)
 		}
 
-		if err := s.handleAccept(tcpConn); err != nil {
+		if err := s.handleAccept(conn); err != nil {
 			return err
 		}
 	}
 }
 
 // handleAccept registers the connection and starts its PCEP session.
-func (s *Server) handleAccept(tcpConn *net.TCPConn) error {
-	peerAddr, err := parseRemoteAddr(tcpConn)
+func (s *Server) handleAccept(conn net.Conn) error {
+	peerAddr, err := parseRemoteAddr(conn)
 	if err != nil {
 		return err
 	}
 
-	ss := s.registerSession(tcpConn, peerAddr)
+	ss := s.registerSession(conn, peerAddr)
 	if ss == nil {
 		return nil
 	}
@@ -431,12 +434,11 @@ func (s *Server) registerSession(conn net.Conn, peerAddr netip.Addr) *Session {
 	sessionID := s.sessionIDs.allocate(peerAddr)
 	localOpen := OpenParams{SessionID: sessionID, Keepalive: s.localKeepalive, DeadTimer: s.localDeadTimer}
 	ss := NewSession(localOpen, peerAddr, conn, s.logger, ted, s.asn)
-	ss.keepaliveRangeEnabled = s.keepaliveRangeEnabled
-	ss.minKeepalive = s.minKeepalive
-	ss.maxKeepalive = s.maxKeepalive
+	ss.timerPolicy = s.timerPolicy
 	ss.allowNegotiation = s.allowNegotiation
 	ss.tedSource = s.tedState
 	ss.onEstablished = func() { s.recordSetupResult(peerAddr, true) }
+	ss.tcpMD5 = tcpmd5.Covers(s.tcpMD5, peerAddr)
 	s.sessionList = append(s.sessionList, ss)
 	s.sessionMu.Unlock()
 

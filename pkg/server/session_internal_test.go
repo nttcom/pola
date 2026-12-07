@@ -1616,7 +1616,7 @@ func TestAcceptableOpen(t *testing.T) {
 		},
 		{
 			name:    "zero keepalive is still rejected when outside a configured range",
-			session: &Session{keepaliveRangeEnabled: true, minKeepalive: 10, maxKeepalive: 60},
+			session: &Session{timerPolicy: testTimerPolicy(t)},
 			pccOpen: OpenParams{Keepalive: 0, DeadTimer: 120},
 			want:    false,
 		},
@@ -1628,31 +1628,31 @@ func TestAcceptableOpen(t *testing.T) {
 		},
 		{
 			name:    "below the configured minimum is rejected",
-			session: &Session{keepaliveRangeEnabled: true, minKeepalive: 10, maxKeepalive: 60},
+			session: &Session{timerPolicy: testTimerPolicy(t)},
 			pccOpen: OpenParams{Keepalive: 5, DeadTimer: 20},
 			want:    false,
 		},
 		{
 			name:    "at the configured minimum is accepted",
-			session: &Session{keepaliveRangeEnabled: true, minKeepalive: 10, maxKeepalive: 60},
+			session: &Session{timerPolicy: testTimerPolicy(t)},
 			pccOpen: OpenParams{Keepalive: 10, DeadTimer: 40},
 			want:    true,
 		},
 		{
 			name:    "at the configured maximum is accepted",
-			session: &Session{keepaliveRangeEnabled: true, minKeepalive: 10, maxKeepalive: 60},
+			session: &Session{timerPolicy: testTimerPolicy(t)},
 			pccOpen: OpenParams{Keepalive: 60, DeadTimer: 240},
 			want:    true,
 		},
 		{
 			name:    "above the configured maximum is rejected",
-			session: &Session{keepaliveRangeEnabled: true, minKeepalive: 10, maxKeepalive: 60},
+			session: &Session{timerPolicy: testTimerPolicy(t)},
 			pccOpen: OpenParams{Keepalive: 61, DeadTimer: 244},
 			want:    false,
 		},
 		{
 			name:    "zero keepalive outside a strictly positive range is rejected",
-			session: &Session{keepaliveRangeEnabled: true, minKeepalive: 10, maxKeepalive: 60},
+			session: &Session{timerPolicy: testTimerPolicy(t)},
 			pccOpen: OpenParams{Keepalive: 0, DeadTimer: 0},
 			want:    false,
 		},
@@ -1665,54 +1665,13 @@ func TestAcceptableOpen(t *testing.T) {
 	}
 }
 
-func TestProposedTimers(t *testing.T) {
-	t.Parallel()
+func testTimerPolicy(t *testing.T) pcep.TimerPolicy {
+	t.Helper()
 
-	tests := []struct {
-		name          string
-		session       *Session
-		pccOpen       OpenParams
-		wantKeepalive uint8
-		wantDeadTimer uint8
-	}{
-		{
-			name:          "range disabled keeps the peer's keepalive and fixes only the ratio",
-			session:       &Session{},
-			pccOpen:       OpenParams{Keepalive: 30, DeadTimer: 10},
-			wantKeepalive: 30,
-			wantDeadTimer: 120,
-		},
-		{
-			name:          "below range clamps up to the minimum",
-			session:       &Session{keepaliveRangeEnabled: true, minKeepalive: 10, maxKeepalive: 60},
-			pccOpen:       OpenParams{Keepalive: 5, DeadTimer: 20},
-			wantKeepalive: 10,
-			wantDeadTimer: 40,
-		},
-		{
-			name:          "above range clamps down to the maximum",
-			session:       &Session{keepaliveRangeEnabled: true, minKeepalive: 10, maxKeepalive: 60},
-			pccOpen:       OpenParams{Keepalive: 200, DeadTimer: 255},
-			wantKeepalive: 60,
-			wantDeadTimer: 240,
-		},
-		{
-			name:          "high keepalive has deadtimer disabled when capped at 255",
-			session:       &Session{},
-			pccOpen:       OpenParams{Keepalive: 255, DeadTimer: 255},
-			wantKeepalive: 255,
-			wantDeadTimer: 0,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+	p, err := pcep.NewTimerPolicy(new(uint8(10)), new(uint8(60)), nil, nil)
+	require.NoError(t, err)
 
-			keepalive, deadTimer := tt.session.proposedTimers(tt.pccOpen)
-			assert.Equal(t, tt.wantKeepalive, keepalive)
-			assert.Equal(t, tt.wantDeadTimer, deadTimer)
-		})
-	}
+	return p
 }
 
 func TestEffectiveKeepalive(t *testing.T) {
@@ -2187,8 +2146,7 @@ func TestEstablished_UnacceptableKeepaliveNonNegotiableReportsErrorValue3(t *tes
 	t.Cleanup(func() { assert.NoError(t, client.Close()) })
 
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), server, logger.NewNop(), nil, 0)
-	ss.keepaliveRangeEnabled = true
-	ss.minKeepalive, ss.maxKeepalive = 10, 60
+	ss.timerPolicy = testTimerPolicy(t)
 	ss.allowNegotiation = false
 
 	// RFC 7420 pcePcepEntityMin/MaxKeepAliveTimer: outside [10,60] is unacceptable.
@@ -2229,8 +2187,7 @@ func TestEstablished_NegotiatesAcceptableKeepaliveThenEstablishes(t *testing.T) 
 	t.Cleanup(func() { assert.NoError(t, client.Close()) })
 
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), server, logger.NewNop(), nil, 0)
-	ss.keepaliveRangeEnabled = true
-	ss.minKeepalive, ss.maxKeepalive = 10, 60
+	ss.timerPolicy = testTimerPolicy(t)
 	ss.allowNegotiation = true
 
 	writeMessage(t, client, pcep.NewOpenMessage(1, 5, 20, nil))
@@ -2281,8 +2238,7 @@ func TestEstablished_SecondOpenStillUnacceptableReportsErrorValue5(t *testing.T)
 	t.Cleanup(func() { assert.NoError(t, client.Close()) })
 
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), server, logger.NewNop(), nil, 0)
-	ss.keepaliveRangeEnabled = true
-	ss.minKeepalive, ss.maxKeepalive = 10, 60
+	ss.timerPolicy = testTimerPolicy(t)
 	ss.allowNegotiation = true
 
 	writeMessage(t, client, pcep.NewOpenMessage(1, 5, 20, nil))
@@ -2708,8 +2664,7 @@ func negotiatingSessionWithLogger(t *testing.T, conn net.Conn, lg *logger.Logger
 	t.Helper()
 
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), conn, lg, nil, 0)
-	ss.keepaliveRangeEnabled = true
-	ss.minKeepalive, ss.maxKeepalive = 10, 60
+	ss.timerPolicy = testTimerPolicy(t)
 	ss.allowNegotiation = true
 
 	return ss
@@ -3709,6 +3664,58 @@ func TestAdoptProposedOpen_ZeroKeepaliveProposalIsAdopted(t *testing.T) {
 	assert.Equal(t, 1, neg.localOpenRetries)
 	assert.Equal(t, uint8(0), ss.localKeepalive)
 	assert.Zero(t, ss.keepaliveInterval(), "Pola must not send periodic Keepalives once it has adopted Keepalive=0")
+}
+
+// RFC 5440 §7.3: with Keepalive 0, the advertised DeadTimer SHOULD be 0.
+func TestAdoptProposedOpen_ZeroKeepaliveAdvertisesZeroDeadTimer(t *testing.T) {
+	t.Parallel()
+
+	conn := &fakeConn{r: bytes.NewReader(nil)}
+	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), conn, logger.NewNop(), nil, 0)
+
+	neg := &openNegotiation{}
+	require.NoError(t, ss.adoptProposedOpen(pcep.NewOpenObject(1, 0, 40, nil), neg))
+	assert.Equal(t, 1, neg.localOpenRetries)
+	assert.Equal(t, uint8(0), ss.localKeepalive)
+	assert.Equal(t, uint8(0), ss.localDeadTimer)
+
+	writes := conn.writes()
+	require.Len(t, writes, 1)
+
+	openMessage := &pcep.OpenMessage{}
+	require.NoError(t, openMessage.DecodeFromBytes(writes[0][pcep.CommonHeaderLength:]))
+	assert.Equal(t, uint8(0), openMessage.OpenObject.Keepalive)
+	assert.Equal(t, uint8(0), openMessage.OpenObject.Deadtime)
+}
+
+func TestAdoptProposedOpen_UnadvertisableProposalIsRejected(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name                 string
+		keepalive, deadTimer uint8
+	}{
+		{"nonzero Keepalive with DeadTimer 0", 30, 0},
+		{"Keepalive 255", 255, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			conn := &fakeConn{r: bytes.NewReader(nil)}
+			ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), conn, logger.NewNop(), nil, 0)
+
+			neg := &openNegotiation{}
+			require.ErrorContains(t, ss.adoptProposedOpen(pcep.NewOpenObject(1, tt.keepalive, tt.deadTimer, nil), neg),
+				"Pola cannot advertise")
+			assert.Zero(t, neg.localOpenRetries)
+			assert.Equal(t, defaultLocalKeepalive, ss.localKeepalive, "Pola's own advertised Keepalive must be unchanged")
+
+			writes := conn.writes()
+			require.Len(t, writes, 1)
+			assertPCErr(t, writes[0], pcepErrorValueUnacceptableProposal)
+		})
+	}
 }
 
 func TestOpen_RetriesAfterAcceptablePCErrProposal(t *testing.T) {

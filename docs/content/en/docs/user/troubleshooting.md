@@ -43,7 +43,8 @@ See [gRPC API]({{< ref "/docs/reference/grpc-api#errors" >}}) for error definiti
 
 - Pola acts as a passive PCEP speaker. Configure the PCC to connect to `global.pcep.address` and `global.pcep.port`, and check connectivity.
 - `pola session` shows sessions that are still establishing (`open-wait`, `keep-wait`).
-- A PCC Keepalive outside `minKeepalive`..`maxKeepalive` is negotiated or rejected; see [PCEP Sessions]({{< ref "/docs/user/pcep-sessions#validating-the-peers-keepalive" >}}).
+- A PCC Open with unacceptable timers is rejected or triggers timer negotiation; see [PCEP Sessions]({{< ref "/docs/user/pcep-sessions#validating-the-peers-timers" >}}).
+- If a PCC cannot establish a TCP connection and no log entry appears, check its TCP-MD5 key; see [TCP-MD5]({{< ref "/docs/reference/polad/configuration#tcp-md5" >}}).
 - A PCC that advertises no path setup type in common with Pola is rejected.
 - A second connection from the same address while a session exists is rejected with PCErr 9/1.
 
