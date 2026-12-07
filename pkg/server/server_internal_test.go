@@ -161,12 +161,14 @@ func TestServer_Shutdown_LogsWarnOnSendCloseFailure(t *testing.T) {
 
 	conn := &fakeConn{r: bytes.NewReader(nil), writeErr: errors.New("write: broken pipe")}
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), conn, logger.NewNop(), nil, 0)
+	ss.setState(SessionStateUp)
+
 	lg, logs := logger.NewRecorder(logger.LevelWarn)
 	s := &Server{sessionList: []*Session{ss}, logger: lg}
 
 	require.NoError(t, s.Shutdown())
 
-	assert.Len(t, logs.FilterByMessage("failed to send PCEP close message during shutdown"), 1)
+	assert.Len(t, logs.FilterByMessage("failed to send PCEP close message"), 1)
 	assert.Empty(t, s.Sessions())
 }
 
@@ -216,8 +218,8 @@ func TestServer_CloseSession_SuppressesWarnOnAlreadyClosedConnection(t *testing.
 	})
 	require.NoError(t, server.Close(), "failed to pre-close server connection")
 
-	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), server, logger.NewNop(), nil, 0)
 	lg, logs := logger.NewRecorder(logger.LevelWarn)
+	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), server, lg, nil, 0)
 	s := &Server{sessionList: []*Session{ss}, logger: lg}
 
 	s.closeSession(ss)
@@ -231,8 +233,8 @@ func TestServer_CloseSession_LogsWarnOnOtherCloseFailure(t *testing.T) {
 	t.Parallel()
 
 	conn := &fakeConn{r: bytes.NewReader(nil), closeErr: errors.New("boom")}
-	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), conn, logger.NewNop(), nil, 0)
 	lg, logs := logger.NewRecorder(logger.LevelWarn)
+	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), conn, lg, nil, 0)
 	s := &Server{sessionList: []*Session{ss}, logger: lg}
 
 	s.closeSession(ss)
@@ -786,11 +788,13 @@ func TestServer_Shutdown_BoundsBlockedSendClose(t *testing.T) {
 
 	conn := &blockingWriteConn{r: bytes.NewReader(nil), unblock: make(chan struct{})}
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), conn, logger.NewNop(), nil, 0)
+	ss.setState(SessionStateUp)
+
 	lg, logs := logger.NewRecorder(logger.LevelWarn)
 	s := &Server{
-		sessionList:              []*Session{ss},
-		logger:                   lg,
-		shutdownSendCloseTimeout: 50 * time.Millisecond,
+		sessionList:      []*Session{ss},
+		logger:           lg,
+		sendCloseTimeout: 50 * time.Millisecond,
 	}
 
 	done := make(chan struct{})
@@ -806,7 +810,7 @@ func TestServer_Shutdown_BoundsBlockedSendClose(t *testing.T) {
 		t.Fatal("Shutdown did not return after the SendClose timeout elapsed, despite the blocked write")
 	}
 
-	assert.Len(t, logs.FilterByMessage("timed out sending PCEP close message during shutdown"), 1)
+	assert.Len(t, logs.FilterByMessage("timed out sending PCEP close message"), 1)
 	assert.Empty(t, s.Sessions(), "expected the session to be force-closed and untracked despite the blocked write")
 }
 

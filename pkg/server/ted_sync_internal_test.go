@@ -96,6 +96,16 @@ func startSyncLoop(t *testing.T, s *Server) chan []table.TEDElem {
 	return ch
 }
 
+// reportMu ensures all pending report handling and recomputation has completed.
+func syncReportMu(t *testing.T, ss *Session) {
+	t.Helper()
+
+	ss.reportMu.Lock()
+	defer ss.reportMu.Unlock()
+
+	assert.Zero(t, pendingCount(ss), "pending reports remain after TED synchronization")
+}
+
 func requireSegments(t *testing.T, ss *Session, plspID uint32, want []table.Segment) {
 	t.Helper()
 
@@ -156,6 +166,7 @@ func TestTEDInitialSync_SessionBeforeSync(t *testing.T) {
 	ch <- newSyncTestElems()
 
 	require.NoError(t, readPCEPWithTimeout(t, client), "expected a PCUpd once the TED is synchronized")
+	syncReportMu(t, ss)
 	requireSegments(t, ss, 1, computedSegments)
 	assert.Zero(t, pendingCount(ss))
 }
@@ -232,6 +243,7 @@ func TestTEDInitialSync_RecomputesLatestReportPerLSP(t *testing.T) {
 
 	require.NoError(t, readPCEPWithTimeout(t, client))
 	require.NoError(t, readPCEPWithTimeout(t, client))
+	syncReportMu(t, ss)
 	requireNoPCEPMessage(t, client)
 	requireSegments(t, ss, 1, computedSegments)
 	requireSegments(t, ss, 2, computedSegments)

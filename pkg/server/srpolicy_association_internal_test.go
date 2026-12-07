@@ -29,12 +29,13 @@ func newSRPASession(t *testing.T, peerCaps []pcep.CapabilityInterface) (*Session
 
 	server, client := newTCPConnPair(t)
 	t.Cleanup(func() {
-		assert.NoError(t, server.Close())
+		assertCloseIgnoringClosed(t, server)
 		assert.NoError(t, client.Close())
 	})
 
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), server, logger.NewNop(), nil, 0)
 	ss.commitPeerOpen(OpenParams{SessionID: 1, Keepalive: 30, DeadTimer: 120}, pcep.DeterminePccType(peerCaps), peerCaps)
+	ss.setState(SessionStateUp)
 
 	return ss, client
 }

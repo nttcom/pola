@@ -155,5 +155,6 @@ In `capabilities.common`:
 pola session delete <peer-address>
 ```
 
-Sends Close to the session and removes it. Prints `success!`, or `{"status":"success"}` with `-j`.
+Removes the session, sending Close only if it is `up`.
+Prints `success!`, or `{"status":"success"}` with `-j`.
 The PCC usually reconnects according to its own timers.

@@ -668,17 +668,26 @@ func sendSRPolicyRequest(s *APIServer, input *pb.CreateSRPolicyRequest, path res
 
 		srPolicy.PlspID = id
 		if err := pcepSession.SendPCUpdate(srPolicy); err != nil {
-			return newStatus(codes.Internal, ReasonPCEPRequestFailed, "failed to send PC update: %v", err)
+			return pcepSendStatus(err, "send PC update")
 		}
 	} else {
 		s.logger.Debug("Request to create SR Policy")
 
 		if err := pcepSession.RequestSRPolicyCreated(srPolicy); err != nil {
-			return newStatus(codes.Internal, ReasonPCEPRequestFailed, "failed to request SR policy creation: %v", err)
+			return pcepSendStatus(err, "request SR policy creation")
 		}
 	}
 
 	return nil
+}
+
+// pcepSendStatus treats a session closed after lookup as not found.
+func pcepSendStatus(err error, action string) error {
+	if errors.Is(err, ErrSessionClosed) {
+		return newStatus(codes.NotFound, ReasonPCEPSessionNotFound, "failed to %s: %v", action, err)
+	}
+
+	return newStatus(codes.Internal, ReasonPCEPRequestFailed, "failed to %s: %v", action, err)
 }
 
 // CreateSRPolicy creates a new SR Policy.
@@ -828,7 +837,7 @@ func (s *APIServer) DeleteSRPolicy(_ context.Context, input *pb.DeleteSRPolicyRe
 
 	srPolicy.PlspID = id
 	if err := pcepSession.RequestSRPolicyDeleted(srPolicy); err != nil {
-		return nil, newStatus(codes.Internal, ReasonPCEPRequestFailed, "failed to send PC delete: %v", err)
+		return nil, pcepSendStatus(err, "send PC delete")
 	}
 
 	return &pb.DeleteSRPolicyResponse{}, nil
@@ -1169,19 +1178,14 @@ func (s *APIServer) GetSessionList(_ context.Context, req *pb.GetSessionListRequ
 // DeleteSession deletes a PCEP session.
 func (s *APIServer) DeleteSession(_ context.Context, req *pb.DeleteSessionRequest) (*pb.DeleteSessionResponse, error) {
 	pce := s.pce
-	// A session being torn down need not be synced.
+
 	ss, err := resolveSession(pce, req.GetPeerAddr(), false)
 	if err != nil {
 		return nil, err
 	}
 
-	if err := ss.SendClose(pcep.CloseReasonNoExplanationProvided); err != nil {
-		return nil, newStatus(codes.Internal, ReasonPCEPRequestFailed, "failed to send close message: %v", err)
-	}
-
-	// A PCEP Close only notifies the peer; the TCP connection and the server-side
-	// session state have to be torn down here as well.
-	pce.closeSession(ss)
+	// Deletion succeeds even if the Close cannot be delivered.
+	pce.terminateSession(ss)
 
 	return &pb.DeleteSessionResponse{}, nil
 }
