@@ -17,23 +17,24 @@
             ]
         },
         "port": {
-            "description": "TCP port. polad reads it as a string, so a digits-only string is accepted as well as an integer.",
+            "description": "TCP port in 1-65535. polad reads it as a string, so a digits-only string is accepted as well as an integer.",
             "anyOf": [
                 {
                     "type": "integer",
-                    "minimum": 0,
+                    "minimum": 1,
                     "maximum": 65535
                 },
                 {
                     "type": "string",
-                    "pattern": "^0*(?:[0-9]{1,4}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$"
+                    "pattern": "^0*(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$"
                 }
             ]
         },
         "timer": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 255
+            "maximum": 255,
+            "description": "Timer in seconds (0-255)."
         },
         "endpoint": {
             "type": "object",
@@ -66,22 +67,58 @@
                             "$ref": "#/$defs/port"
                         },
                         "keepalive": {
-                            "description": "Keepalive timer in seconds advertised in Open. Defaults to 30.",
-                            "$ref": "#/$defs/timer"
+                            "description": "Keepalive timer in seconds advertised in Open. Defaults to 30. Maximum: 254.",
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 254
                         },
                         "deadTimer": {
-                            "description": "DeadTimer in seconds advertised in Open. Must be 0 when keepalive is 0; otherwise 0 or greater than keepalive (not expressible in JSON Schema, checked by polad).",
+                            "description": "DeadTimer in seconds advertised in Open. Defaults to 4 x keepalive, capped at 255. Must be 0 when keepalive is 0; otherwise, greater than keepalive. The schema checks the zero-value constraint; polad checks the ordering constraint.",
                             "$ref": "#/$defs/timer"
                         },
                         "minKeepalive": {
-                            "description": "Must be <= maxKeepalive when both are set (checked by polad).",
+                            "description": "Lowest acceptable peer Keepalive. Must be <= maxKeepalive (checked by polad).",
                             "$ref": "#/$defs/timer"
                         },
                         "maxKeepalive": {
+                            "description": "Highest acceptable peer Keepalive. Peer Keepalive 0 requires minKeepalive to be 0 or unset.",
+                            "$ref": "#/$defs/timer"
+                        },
+                        "minDeadTimer": {
+                            "description": "Lowest acceptable peer DeadTimer. Checked only when peer Keepalive is nonzero; must be <= maxDeadTimer (checked by polad).",
+                            "$ref": "#/$defs/timer"
+                        },
+                        "maxDeadTimer": {
+                            "description": "Highest acceptable peer DeadTimer. Must be >= minDeadTimer (checked by polad).",
                             "$ref": "#/$defs/timer"
                         },
                         "allowNegotiation": {
                             "type": "boolean"
+                        },
+                        "tcpMD5": {
+                            "description": "Per-peer TCP-MD5 keys (RFC 5440 section 10.2). Linux only. Addresses must be unique and in the same family as pcep.address.",
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "address": {
+                                        "description": "Peer IP literal or CIDR prefix.",
+                                        "type": "string",
+                                        "minLength": 1
+                                    },
+                                    "key": {
+                                        "description": "Shared secret, 1-80 bytes.",
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 80
+                                    }
+                                },
+                                "required": [
+                                    "address",
+                                    "key"
+                                ],
+                                "additionalProperties": false
+                            }
                         }
                     },
                     "required": [
@@ -89,23 +126,51 @@
                         "port"
                     ],
                     "additionalProperties": false,
-                    "if": {
-                        "properties": {
-                            "keepalive": {
-                                "const": 0
+                    "allOf": [
+                        {
+                            "description": "A zero keepalive requires a zero or omitted deadTimer.",
+                            "if": {
+                                "properties": {
+                                    "keepalive": {
+                                        "const": 0
+                                    }
+                                },
+                                "required": [
+                                    "keepalive"
+                                ]
+                            },
+                            "then": {
+                                "properties": {
+                                    "deadTimer": {
+                                        "const": 0
+                                    }
+                                }
                             }
                         },
-                        "required": [
-                            "keepalive"
-                        ]
-                    },
-                    "then": {
-                        "properties": {
-                            "deadTimer": {
-                                "const": 0
+                        {
+                            "description": "A zero deadTimer requires an explicitly configured zero keepalive.",
+                            "if": {
+                                "properties": {
+                                    "deadTimer": {
+                                        "const": 0
+                                    }
+                                },
+                                "required": [
+                                    "deadTimer"
+                                ]
+                            },
+                            "then": {
+                                "properties": {
+                                    "keepalive": {
+                                        "const": 0
+                                    }
+                                },
+                                "required": [
+                                    "keepalive"
+                                ]
                             }
                         }
-                    }
+                    ]
                 },
                 "grpcServer": {
                     "$ref": "#/$defs/endpoint"
@@ -115,7 +180,8 @@
                     "properties": {
                         "path": {
                             "type": "string",
-                            "minLength": 1
+                            "minLength": 1,
+                            "description": "Log directory. A trailing slash is not required."
                         },
                         "name": {
                             "type": "string",
@@ -172,7 +238,8 @@
                             "source",
                             "asn"
                         ]
-                    }
+                    },
+                    "description": "Optional. Omitting the section disables TED."
                 },
                 "gobgp": {
                     "type": "object",
@@ -194,11 +261,13 @@
             "required": [
                 "pcep",
                 "grpcServer",
-                "log",
-                "ted"
+                "log"
             ],
             "additionalProperties": false,
             "if": {
+                "required": [
+                    "ted"
+                ],
                 "properties": {
                     "ted": {
                         "properties": {

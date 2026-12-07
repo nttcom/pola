@@ -213,9 +213,11 @@ type Session struct {
 	tcpConn      net.Conn
 	sendMu       sync.Mutex
 	writeTimeout time.Duration
-	// Local Close sets closed under sendMu to prevent subsequent messages.
-	// Other termination paths close the connection to unblock in-flight writes.
-	closed            atomic.Bool
+
+	// Local Close sets closed under sendMu; other termination paths close
+	// the connection to unblock in-flight writes.
+	closed atomic.Bool
+
 	stateMu           sync.RWMutex
 	srpIDMu           sync.Mutex
 	srpIDHead         uint32
@@ -235,20 +237,21 @@ type Session struct {
 	unknownMsgWindow  time.Duration
 	logger            *logger.Logger
 	state             SessionState
+	createdAt         time.Time
+	establishedAt     time.Time
 
-	// Session lifetime timestamps.
-	createdAt     time.Time
-	establishedAt time.Time
-
-	// syncState is the RFC 8231 LSP-DB synchronization state.
+	// RFC 8231 LSP-DB synchronization state.
 	syncState SyncState
 
-	// initiator records which side started the TCP connection.
+	// Records which side started the TCP connection.
 	initiator SessionInitiator
+
+	// TCP-MD5 authentication status. Set before publication and immutable.
+	tcpMD5 bool
 
 	stats sessionStats
 
-	// Session establishment timers of RFC 5440 §6.2.
+	// RFC 5440 §6.2 session establishment timers.
 	openWait time.Duration
 	keepWait time.Duration
 
@@ -256,10 +259,8 @@ type Session struct {
 	localKeepalive uint8
 	localDeadTimer uint8
 
-	keepaliveRangeEnabled bool
-	minKeepalive          uint8
-	maxKeepalive          uint8
-	allowNegotiation      bool
+	timerPolicy      pcep.TimerPolicy
+	allowNegotiation bool
 
 	localOpen *OpenParams
 	pccOpen   *OpenParams
@@ -270,16 +271,14 @@ type Session struct {
 	ted                     *table.LsTED
 	asn                     uint32
 
-	// tedSource provides the live TED and its synchronization status.
-	// It takes precedence over ted.
+	// tedSource provides the live TED and takes precedence over ted.
 	tedSource func() (ted *table.LsTED, ready bool)
 
 	// reportMu serializes report handling and recomputation.
 	reportMu sync.Mutex
 
-	// srpaBindings records, per PLSP-ID, the SR Policy Association
-	// identifiers reported on this session (RFC 9862 §4.1, §4.2).
-	// Guarded by reportMu.
+	// srpaBindings records the SR Policy Association identifiers reported
+	// per PLSP-ID (RFC 9862 §4.1, §4.2). Guarded by reportMu.
 	srpaBindings map[uint32]srpaBinding
 
 	// pendingMu guards pendingRecompute.
@@ -293,6 +292,7 @@ type Session struct {
 // srPolicyIntent stores policy information not reported by PCEP.
 type srPolicyIntent struct {
 	candidatePath table.CandidatePath
+
 	// The symbolic name correlates a PCInitiate request with a PCC-reported
 	// LSP when the PCC reports it before responding (RFC 8231 §7.3.2).
 	initiatedName string
@@ -991,6 +991,23 @@ func (ss *Session) adoptProposedOpen(proposedOpen *pcep.OpenObject, neg *openNeg
 			proposed.Keepalive, proposed.DeadTimer)
 	}
 
+	// The adopted values become Pola's advertised timers and must satisfy
+	// the advertised timer rules. With Keepalive 0, DeadTimer SHOULD be 0
+	// (RFC 5440 §7.3).
+	if proposed.Keepalive == 0 && proposed.DeadTimer != 0 {
+		ss.logger.Debug("peer proposed Keepalive=0 with a nonzero DeadTimer; advertising DeadTimer=0 (RFC 5440 §7.3)",
+			logger.Uint8("deadtimer", proposed.DeadTimer))
+
+		proposed.DeadTimer = 0
+	}
+
+	if err := pcep.ValidateTimers(proposed.Keepalive, &proposed.DeadTimer); err != nil {
+		ss.sendPCErrBestEffort(pcepErrorValueUnacceptableProposal)
+
+		return fmt.Errorf("peer proposed session characteristics Pola cannot advertise (Keepalive=%d, DeadTimer=%d): %w",
+			proposed.Keepalive, proposed.DeadTimer, err)
+	}
+
 	ss.stateMu.Lock()
 	ss.localKeepalive = proposed.Keepalive
 	ss.localDeadTimer = proposed.DeadTimer
@@ -1135,52 +1152,12 @@ func (ss *Session) messageDeadline() time.Time {
 	return deadline
 }
 
-// validTimerRelationship reports whether Keepalive and DeadTimer are valid.
-// DeadTimer is ignored when Keepalive is 0 (RFC 5440 §7.3); otherwise it
-// must exceed Keepalive (§6.3).
-func validTimerRelationship(open OpenParams) bool {
-	if open.Keepalive == 0 {
-		return true
-	}
-
-	return open.DeadTimer == 0 || open.DeadTimer > open.Keepalive
-}
-
 func (ss *Session) acceptableOpen(peerOpen OpenParams) bool {
-	if !validTimerRelationship(peerOpen) {
-		return false
-	}
-
-	if !ss.keepaliveRangeEnabled {
-		return true
-	}
-
-	return peerOpen.Keepalive >= ss.minKeepalive && peerOpen.Keepalive <= ss.maxKeepalive
-}
-
-func (ss *Session) proposedTimers(peerOpen OpenParams) (keepalive, deadTimer uint8) {
-	keepalive = peerOpen.Keepalive
-
-	if ss.keepaliveRangeEnabled {
-		switch {
-		case keepalive < ss.minKeepalive:
-			keepalive = ss.minKeepalive
-		case keepalive > ss.maxKeepalive:
-			keepalive = ss.maxKeepalive
-		}
-	}
-
-	deadTimer = pcep.DeadTimerFor(keepalive)
-	if deadTimer <= keepalive {
-		// No 8-bit DeadTimer exceeds keepalive (e.g. keepalive=255), so use 0.
-		deadTimer = 0
-	}
-
-	return keepalive, deadTimer
+	return ss.timerPolicy.Accepts(peerOpen.Keepalive, peerOpen.DeadTimer)
 }
 
 func (ss *Session) proposeAcceptableOpen(peerOpen OpenParams) error {
-	keepalive, deadTimer := ss.proposedTimers(peerOpen)
+	keepalive, deadTimer := ss.timerPolicy.Propose(peerOpen.Keepalive)
 	openObject := pcep.NewOpenObject(peerOpen.SessionID, keepalive, deadTimer, nil)
 
 	pcerrMessage := pcep.NewPCErrMessageWithOpen(pcepErrorTypeSessionEstablishmentFailure, pcepErrorValueUnacceptableNegotiable, openObject)

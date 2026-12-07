@@ -6,6 +6,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -74,45 +75,12 @@ func writeConfigFile(t *testing.T, c config.Config) string {
 	return path
 }
 
-func TestParseLogLevel(t *testing.T) {
-	t.Parallel()
-
-	cases := map[string]struct {
-		level   string
-		want    logger.Level
-		wantErr bool
-	}{
-		"empty defaults to info": {level: "", want: logger.LevelInfo},
-		"info":                   {level: "info", want: logger.LevelInfo},
-		"debug":                  {level: "debug", want: logger.LevelDebug},
-		"warn":                   {level: "warn", want: logger.LevelWarn},
-		"error":                  {level: "error", want: logger.LevelError},
-		"unsupported":            {level: "trace", wantErr: true},
-	}
-
-	for name, tt := range cases {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			got, err := parseLogLevel(tt.level)
-
-			if tt.wantErr {
-				require.ErrorContains(t, err, "global.log.level")
-				return
-			}
-
-			require.NoError(t, err)
-			require.Equal(t, tt.want, got)
-		})
-	}
-}
-
 func TestLoadConfig(t *testing.T) {
 	t.Parallel()
 
 	t.Run("returns an error when the config file does not exist", func(t *testing.T) {
 		t.Parallel()
-		_, err := loadConfig(filepath.Join(t.TempDir(), "missing.yaml"))
+		_, _, err := loadConfig(filepath.Join(t.TempDir(), "missing.yaml"))
 
 		require.ErrorContains(t, err, "failed to read config file")
 	})
@@ -122,7 +90,7 @@ func TestLoadConfig(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "polad.yaml")
 		require.NoError(t, os.WriteFile(path, []byte("global:\n  pcep:\n    address: \"127.0.0.1\"\n"), 0o600))
 
-		_, err := loadConfig(path)
+		_, _, err := loadConfig(path)
 
 		require.ErrorContains(t, err, "invalid config file")
 	})
@@ -133,7 +101,7 @@ func TestLoadConfig(t *testing.T) {
 		c.Global.TED = &config.TED{Enable: true, ASN: 65000}
 		path := writeConfigFile(t, c)
 
-		_, err := loadConfig(path)
+		_, _, err := loadConfig(path)
 
 		require.ErrorContains(t, err, "invalid config file")
 		require.ErrorContains(t, err, "global.ted.source is required")
@@ -144,10 +112,11 @@ func TestLoadConfig(t *testing.T) {
 		c := validConfig(t)
 		path := writeConfigFile(t, c)
 
-		got, err := loadConfig(path)
+		got, v, err := loadConfig(path)
 
 		require.NoError(t, err)
 		require.Equal(t, c.Global.PCEP, got.Global.PCEP)
+		require.Equal(t, logger.LevelInfo, v.LogLevel)
 	})
 }
 
@@ -289,6 +258,30 @@ func TestNewTEDElemsChan(t *testing.T) {
 	})
 }
 
+func TestOpenLogFile_PathWithoutTrailingSlash(t *testing.T) {
+	t.Parallel()
+
+	dir := filepath.Join(t.TempDir(), "logs")
+	c := &config.Config{Global: config.Global{Log: config.Log{Path: dir, Name: testLogFileName}}}
+
+	fp, err := openLogFile(c)
+	require.NoError(t, err)
+	require.NoError(t, fp.Close())
+	require.FileExists(t, filepath.Join(dir, testLogFileName))
+}
+
+func TestTEDOmitted(t *testing.T) {
+	t.Parallel()
+
+	c := &config.Config{}
+	require.False(t, tedEnabled(c))
+	require.Zero(t, tedASN(c))
+
+	ch, err := newTEDElemsChan(context.Background(), c, nil, nil)
+	require.NoError(t, err)
+	require.Nil(t, ch)
+}
+
 func TestRun(t *testing.T) {
 	t.Parallel()
 
@@ -428,5 +421,31 @@ func TestMainRun(t *testing.T) {
 	t.Run("returns 1 when run fails", func(t *testing.T) {
 		t.Parallel()
 		require.Equal(t, 1, mainRun([]string{"-f", filepath.Join(t.TempDir(), "missing.yaml")}))
+	})
+}
+
+type failingCloser struct{ err error }
+
+func (c failingCloser) Close() error { return c.err }
+
+func TestCloseLogFile(t *testing.T) {
+	t.Parallel()
+
+	t.Run("is silent when the file closes cleanly", func(t *testing.T) {
+		t.Parallel()
+
+		var stderr bytes.Buffer
+		closeLogFile(failingCloser{}, "/var/log/polad.log", &stderr)
+
+		require.Empty(t, stderr.String())
+	})
+
+	t.Run("reports a close failure on stderr", func(t *testing.T) {
+		t.Parallel()
+
+		var stderr bytes.Buffer
+		closeLogFile(failingCloser{err: errors.New("disk gone")}, "/var/log/polad.log", &stderr)
+
+		require.Equal(t, "warning: failed to close log file \"/var/log/polad.log\": disk gone\n", stderr.String())
 	})
 }

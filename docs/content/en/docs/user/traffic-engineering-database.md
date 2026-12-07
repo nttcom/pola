@@ -34,14 +34,6 @@ global:
 `gobgp.grpcClient` specifies GoBGP's gRPC API endpoint.
 GoBGP uses port 50051 by default, so configure `polad`'s own gRPC server to use a different port (see [Configuration]({{< ref "/docs/reference/polad/configuration" >}})).
 
-To run without a TED, keep the section and set `enable: false`:
-
-```yaml
-global:
-  ted:
-    enable: false
-```
-
 ## Configure GoBGP
 
 GoBGP needs a BGP session with a router that exports IGP topology into BGP-LS, using the `ls` address family.

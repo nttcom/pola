@@ -271,6 +271,12 @@ enum SessionInitiator {
   SESSION_INITIATOR_REMOTE = 2;
 }
 
+enum TransportAuth {
+  TRANSPORT_AUTH_UNSPECIFIED = 0;
+  TRANSPORT_AUTH_NONE = 1;
+  TRANSPORT_AUTH_TCP_MD5 = 2; // RFC 5440 section 10.2
+}
+
 // LSP-DB synchronization state defined by RFC 8231 and exposed by RFC 9826.
 enum LspDbSyncState {
   LSP_DB_SYNC_STATE_UNSPECIFIED = 0;
@@ -324,6 +330,7 @@ message Session {
   int64 established_at_unix_nano = 17; // Unix time in nanoseconds; 0 = not established.
   SessionStats stats = 18; // Populated only when include_stats is true.
   int64 uptime_nanos = 19; // Duration since session establishment in nanoseconds; 0 = not established.
+  TransportAuth transport_auth = 20;
   reserved "caps", "is_synced", "sr_policies";
 }
 

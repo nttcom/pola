@@ -545,6 +545,25 @@ func TestGetSessions_TimestampsInitiatorSyncStateAndStats(t *testing.T) {
 	assert.Equal(t, uint64(12), ss.Stats.SessSetupFail)
 }
 
+func TestTransportAuthFromPB(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		in   pb.TransportAuth
+		want string
+	}{
+		"none":        {pb.TransportAuth_TRANSPORT_AUTH_NONE, "none"},
+		"tcp-md5":     {pb.TransportAuth_TRANSPORT_AUTH_TCP_MD5, "tcp-md5"},
+		"unspecified": {pb.TransportAuth_TRANSPORT_AUTH_UNSPECIFIED, unknownDisplayValue},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, transportAuthFromPB(tt.in))
+		})
+	}
+}
+
 func TestInitiatorFromPB(t *testing.T) {
 	t.Parallel()
 

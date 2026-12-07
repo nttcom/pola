@@ -22,14 +22,11 @@ global:
     address: "127.0.0.1"
     port: 50051
   log:
-    path: "/var/log/pola/"
+    path: "/var/log/pola"
     name: "polad.log"
-  ted:
-    enable: false
 ```
 
-The `ted` section is required even when the TED is disabled.
-`log.path` must end with `/`. Every key is described in [Configuration]({{< ref "/docs/reference/polad/configuration" >}}).
+Every key is described in [Configuration]({{< ref "/docs/reference/polad/configuration" >}}).
 
 ## 2. Start polad
 

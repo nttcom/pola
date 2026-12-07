@@ -21,7 +21,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	pb "github.com/nttcom/pola/api/pola/v1"
 	"github.com/nttcom/pola/pkg/table"
+	"github.com/nttcom/pola/pkg/tcpmd5"
 )
 
 const (
@@ -47,7 +49,7 @@ func TestServer_Serve_InvalidInputRejected(t *testing.T) {
 			t.Parallel()
 
 			s := &Server{logger: logger.NewNop()}
-			assert.Error(t, s.Serve(tt.address, tt.port))
+			assert.Error(t, s.Serve(t.Context(), tt.address, tt.port))
 		})
 	}
 }
@@ -65,7 +67,7 @@ func TestServer_Serve_ListenFailure(t *testing.T) {
 	require.NoError(t, err)
 
 	s := &Server{logger: logger.NewNop()}
-	require.ErrorContains(t, s.Serve(addr, port), "failed to listen on PCEP port")
+	require.ErrorContains(t, s.Serve(t.Context(), addr, port), "failed to listen on PCEP port")
 }
 
 func TestServer_Serve_AcceptsConnectionAndUntracksOnClose(t *testing.T) {
@@ -243,7 +245,7 @@ func TestServer_CloseSession_LogsWarnOnOtherCloseFailure(t *testing.T) {
 	assert.Empty(t, s.Sessions())
 }
 
-func TestValidatePCEOptions(t *testing.T) {
+func TestResolveOptions(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -260,13 +262,21 @@ func TestValidatePCEOptions(t *testing.T) {
 		{name: "Keepalive=255 with default DeadTimer rejected", o: &PCEOptions{Keepalive: new(uint8(255))}, wantErr: true},
 		{name: "MinKeepalive==MaxKeepalive OK", o: &PCEOptions{MinKeepalive: new(uint8(30)), MaxKeepalive: new(uint8(30))}, wantErr: false},
 		{name: "MinKeepalive>MaxKeepalive rejected", o: &PCEOptions{MinKeepalive: new(uint8(31)), MaxKeepalive: new(uint8(30))}, wantErr: true},
+		{name: "MinDeadTimer>MaxDeadTimer rejected", o: &PCEOptions{MinDeadTimer: new(uint8(10)), MaxDeadTimer: new(uint8(9))}, wantErr: true},
+		{name: "MinKeepalive=255 leaves no valid DeadTimer", o: &PCEOptions{MinKeepalive: new(uint8(255))}, wantErr: true},
+		{name: "MaxDeadTimer<=MinKeepalive rejected", o: &PCEOptions{MinKeepalive: new(uint8(10)), MaxDeadTimer: new(uint8(10))}, wantErr: true},
+		{name: "MinKeepalive=0 needs no DeadTimer", o: &PCEOptions{MinKeepalive: new(uint8(0)), MaxDeadTimer: new(uint8(0))}, wantErr: false},
+		{name: "TCPMD5 with unparseable PCEP address rejected", o: &PCEOptions{PCEPAddr: invalidHost, TCPMD5: []tcpmd5.Peer{mustMD5Peer(t, "192.0.2.2")}}, wantErr: true},
+		{name: "TCPMD5 family mismatch rejected", o: &PCEOptions{PCEPAddr: "192.0.2.1", TCPMD5: []tcpmd5.Peer{mustMD5Peer(t, "2001:db8::1")}}, wantErr: true},
+		{name: "TCPMD5 duplicates rejected", o: &PCEOptions{PCEPAddr: "192.0.2.1", TCPMD5: []tcpmd5.Peer{mustMD5Peer(t, "192.0.2.2"), mustMD5Peer(t, "192.0.2.2/32")}}, wantErr: true},
+		{name: "TCPMD5 OK", o: &PCEOptions{PCEPAddr: "192.0.2.1", TCPMD5: []tcpmd5.Peer{mustMD5Peer(t, "192.0.2.0/24")}}, wantErr: false},
 		{name: "no options set is OK", o: &PCEOptions{}, wantErr: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			err := validatePCEOptions(tt.o)
+			_, err := resolveOptions(tt.o)
 			if tt.wantErr {
 				assert.Error(t, err)
 			} else {
@@ -274,6 +284,15 @@ func TestValidatePCEOptions(t *testing.T) {
 			}
 		})
 	}
+}
+
+func mustMD5Peer(t *testing.T, address string) tcpmd5.Peer {
+	t.Helper()
+
+	p, err := tcpmd5.NewPeer(address, "secret")
+	require.NoError(t, err)
+
+	return p
 }
 
 func TestNewPCE_NilOptionsReturnsConfigErrorWithoutPanicking(t *testing.T) {
@@ -450,8 +469,9 @@ type fakeListener struct {
 	closeErr error
 }
 
-func (l *fakeListener) AcceptTCP() (*net.TCPConn, error) { <-make(chan struct{}); return nil, nil }
-func (l *fakeListener) Close() error                     { return l.closeErr }
+func (l *fakeListener) Accept() (net.Conn, error) { <-make(chan struct{}); return nil, nil }
+func (l *fakeListener) Close() error              { return l.closeErr }
+func (l *fakeListener) Addr() net.Addr            { return &net.TCPAddr{} }
 
 func TestServer_Shutdown_TreatsRepeatCloseAsNoError(t *testing.T) {
 	t.Parallel()
@@ -614,6 +634,42 @@ func TestServer_RegisterSession_AppendsWhenNotShutdown(t *testing.T) {
 	assert.Equal(t, []*Session{ss}, s.Sessions())
 
 	s.closeSession(ss)
+}
+
+func TestServer_RegisterSession_ReportsTCPMD5Authentication(t *testing.T) {
+	t.Parallel()
+
+	s := &Server{
+		logger: logger.NewNop(),
+		tcpMD5: []tcpmd5.Peer{{Prefix: netip.MustParsePrefix("10.0.255.0/24"), Key: "k"}},
+	}
+	apiServer := &APIServer{pce: s, logger: logger.NewNop()}
+
+	tests := map[string]struct {
+		peer string
+		want pb.TransportAuth
+	}{
+		"peer covered by a TCP-MD5 prefix": {peer: "10.0.255.1", want: pb.TransportAuth_TRANSPORT_AUTH_TCP_MD5},
+		"unlisted peer":                    {peer: "10.0.254.1", want: pb.TransportAuth_TRANSPORT_AUTH_NONE},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			server, client := newTCPConnPair(t)
+			t.Cleanup(func() {
+				if err := client.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+					t.Logf("cleanup close: %v", err)
+				}
+			})
+
+			ss := s.registerSession(server, netip.MustParseAddr(tt.peer))
+			require.NotNil(t, ss)
+			t.Cleanup(func() { s.closeSession(ss) })
+
+			assert.Equal(t, tt.want, apiServer.buildPBSession(ss, false).GetTransportAuth())
+		})
+	}
 }
 
 func TestServer_RegisterSession_RejectsSecondSessionFromSamePeer(t *testing.T) {
@@ -848,12 +904,12 @@ func TestParseRemoteAddr(t *testing.T) {
 
 	tests := []struct {
 		name    string
-		setup   func() *net.TCPConn
+		setup   func() net.Conn
 		wantErr bool
 	}{
 		{
 			name: "valid address",
-			setup: func() *net.TCPConn {
+			setup: func() net.Conn {
 				server, client := newTCPConnPair(t)
 				t.Cleanup(func() {
 					//nolint:errcheck // best-effort cleanup.
@@ -864,53 +920,37 @@ func TestParseRemoteAddr(t *testing.T) {
 			},
 			wantErr: false,
 		},
+		{
+			name: "non-IP remote address",
+			setup: func() net.Conn {
+				server, client := net.Pipe()
+
+				t.Cleanup(func() {
+					//nolint:errcheck // best-effort cleanup.
+					_ = client.Close()
+				})
+
+				return server
+			},
+			wantErr: true,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			tcpConn := tt.setup()
+			conn := tt.setup()
 			//nolint:errcheck // best-effort cleanup.
-			defer tcpConn.Close()
+			defer conn.Close()
 
-			addr, err := parseRemoteAddr(tcpConn)
+			addr, err := parseRemoteAddr(conn)
 			if tt.wantErr {
 				assert.Error(t, err)
 			} else {
 				require.NoError(t, err)
 				assert.True(t, addr.IsValid())
 			}
-		})
-	}
-}
-
-func TestResolveKeepaliveRange(t *testing.T) {
-	t.Parallel()
-
-	ptr := func(v uint8) *uint8 { return &v }
-
-	tests := []struct {
-		name        string
-		min         *uint8
-		max         *uint8
-		wantLo      uint8
-		wantHi      uint8
-		wantEnabled bool
-	}{
-		{"both unset disables the check", nil, nil, 0, 0, false},
-		{"only a minimum caps the upper bound at the widest value", ptr(10), nil, 10, math.MaxUint8, true},
-		{"only a maximum leaves the lower bound at zero", nil, ptr(60), 0, 60, true},
-		{"both set are used verbatim", ptr(10), ptr(60), 10, 60, true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			lo, hi, enabled := resolveKeepaliveRange(tt.min, tt.max)
-			assert.Equal(t, tt.wantLo, lo)
-			assert.Equal(t, tt.wantHi, hi)
-			assert.Equal(t, tt.wantEnabled, enabled)
 		})
 	}
 }
@@ -952,23 +992,25 @@ func TestServer_HandleAccept_WhenRegisterSessionReturnsNil(t *testing.T) {
 	s.closeSession(ss1)
 }
 
-// acceptOnceThenClosedListener makes AcceptTCP report a closed listener.
+// acceptOnceThenClosedListener makes Accept report a closed listener.
 type acceptOnceThenClosedListener struct {
 	closeErr error
 }
 
-func (l *acceptOnceThenClosedListener) AcceptTCP() (*net.TCPConn, error) {
+func (l *acceptOnceThenClosedListener) Accept() (net.Conn, error) {
 	return nil, net.ErrClosed
 }
 
-func (l *acceptOnceThenClosedListener) Close() error { return l.closeErr }
+func (l *acceptOnceThenClosedListener) Close() error   { return l.closeErr }
+func (l *acceptOnceThenClosedListener) Addr() net.Addr { return &net.TCPAddr{} }
 
 type acceptErrListener struct {
 	acceptErr error
 }
 
-func (l *acceptErrListener) AcceptTCP() (*net.TCPConn, error) { return nil, l.acceptErr }
-func (l *acceptErrListener) Close() error                     { return nil }
+func (l *acceptErrListener) Accept() (net.Conn, error) { return nil, l.acceptErr }
+func (l *acceptErrListener) Close() error              { return nil }
+func (l *acceptErrListener) Addr() net.Addr            { return &net.TCPAddr{} }
 
 func TestServer_AcceptLoop_AcceptErrorPropagated(t *testing.T) {
 	t.Parallel()
@@ -1003,9 +1045,33 @@ func TestServer_AcceptLoop_ListenerCloseErrorLogged(t *testing.T) {
 
 	err := s.acceptLoop(&acceptOnceThenClosedListener{closeErr: wantErr})
 
-	require.NoError(t, err, "serve should return nil once AcceptTCP reports the listener closed")
+	require.NoError(t, err, "serve should return nil once Accept reports the listener closed")
 
 	entries := logs.FilterByMessage("failed to close PCEP listener")
 	require.Len(t, entries, 1)
 	assert.Nil(t, s.listener, "listener must be cleared once serve returns")
+}
+
+func TestListenNetwork(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		hasTCPMD5 bool
+		addr      netip.Addr
+		want      string
+	}{
+		"IPv4 with TCP-MD5 uses tcp4":             {hasTCPMD5: true, addr: netip.MustParseAddr("0.0.0.0"), want: "tcp4"},
+		"IPv4-mapped IPv6 with TCP-MD5 uses tcp4": {hasTCPMD5: true, addr: netip.MustParseAddr("::ffff:192.0.2.1"), want: "tcp4"},
+		"IPv6 with TCP-MD5 uses tcp":              {hasTCPMD5: true, addr: netip.MustParseAddr("::"), want: "tcp"},
+		"IPv4 without TCP-MD5 uses tcp":           {hasTCPMD5: false, addr: netip.MustParseAddr("127.0.0.1"), want: "tcp"},
+		"IPv6 without TCP-MD5 uses tcp":           {hasTCPMD5: false, addr: netip.MustParseAddr("::1"), want: "tcp"},
+	}
+
+	for name, tt := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tt.want, listenNetwork(tt.hasTCPMD5, tt.addr))
+		})
+	}
 }

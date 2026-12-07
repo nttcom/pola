@@ -118,7 +118,7 @@ A PCC-originated SR Policy LSP reported only with a vendor association type is t
 
 - Stateless path computation. PCReq is answered with PCErr (2, 0).
 - PCNtf (counted but ignored), PCMonReq, and PCMonRep.
-- StartTLS, TLS, TCP-MD5, and TCP-AO.
+- StartTLS, TLS, and TCP-AO. TCP-MD5 (RFC 5440 section 10.2) is supported on Linux; see [Configuration]({{< ref "/docs/reference/polad/configuration#tcp-md5" >}}).
 - Pola-initiated connections to PCCs.
 - Delegation handling: the D flag in PCRpt is ignored, and Pola sets D in every PCInitiate and PCUpd.
 - LSP-DB versioning, delta and triggered synchronization, P2MP, and multipath with more than one path.
