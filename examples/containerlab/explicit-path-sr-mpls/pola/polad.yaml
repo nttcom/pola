@@ -2,6 +2,13 @@ global:
   pcep:
     address: "0.0.0.0"
     port: 4189
+    tcpMD5:
+      - address: "10.0.255.1"
+        key: "pola-md5-pe01"
+      - address: "10.0.255.2"
+        key: "pola-md5-pe02"
+      - address: "10.0.255.3"
+        key: "pola-md5-pe03"
   grpcServer:
     address: "127.0.0.1"
     port: 50051

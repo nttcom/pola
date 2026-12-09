@@ -49,9 +49,9 @@ Session #0: 10.0.255.1
   State:             up
   LSP-DB Sync:       finished
   Role:              active-stateful-pce
-  Up Time:           00:02:51
+  Up Time:           00:03:19
   Session ID:        Local=0, Peer=1
-  Transport:         tcp, auth=none
+  Transport:         tcp, auth=tcp-md5
   Timers:
                Local  Peer  Effective
     Keepalive  30     30    30
@@ -68,8 +68,11 @@ Session #0: 10.0.255.1
       STATEFUL-PCE-CAPABILITY [RFC8231/8281]: Color
       SR-PCE-CAPABILITY [RFC8664]: Unlimited-SID-Depth
       MULTIPATH-CAP [draft-ietf-pce-multipath]: Multipath, MaxMultipaths=1
+      Unrecognized TLVs:
+        type=71: SRPOLICY-CAPABILITY (RFC9862)
     Peer only:
       SR-PCE-CAPABILITY [RFC8664]: MSD=10
+      SRv6-PCE-CAPABILITY [RFC9603]: SRH-Max-H-Encaps=24
       ASSOC-TYPE-LIST [RFC8697]:
         Disjoint Association (0x0002) [RFC8800]
         Policy Association (0x0003) [RFC9005]
@@ -82,9 +85,9 @@ Session #1: 10.0.255.2
   State:             up
   LSP-DB Sync:       finished
   Role:              active-stateful-pce
-  Up Time:           00:00:58
+  Up Time:           00:01:18
   Session ID:        Local=0, Peer=1
-  Transport:         tcp, auth=none
+  Transport:         tcp, auth=tcp-md5
   Timers:
                Local  Peer  Effective
     Keepalive  30     30    30
@@ -103,6 +106,8 @@ Session #1: 10.0.255.2
       SRv6-PCE-CAPABILITY [RFC9603]: SRv6
       PATH-SETUP-TYPE-CAPABILITY [RFC8408]: SRv6-TE
       MULTIPATH-CAP [draft-ietf-pce-multipath]: MaxMultipaths=1
+      Unrecognized TLVs:
+        type=71: SRPOLICY-CAPABILITY (RFC9862)
     Peer only:
       VENDOR-INFORMATION [RFC7470]: 2636 (Juniper Networks, Inc.)
       SR-PCE-CAPABILITY [RFC8664]: MSD=5
@@ -114,9 +119,9 @@ Session #2: 10.0.255.3
   State:             up
   LSP-DB Sync:       finished
   Role:              active-stateful-pce
-  Up Time:           00:03:28
+  Up Time:           00:03:49
   Session ID:        Local=0, Peer=0
-  Transport:         tcp, auth=none
+  Transport:         tcp, auth=tcp-md5
   Timers:
                Local  Peer  Effective
     Keepalive  30     30    30
@@ -134,6 +139,8 @@ Session #2: 10.0.255.3
       ASSOC-TYPE-LIST [RFC8697]:
         SR Policy Association (0x0006) [RFC9862]
       MULTIPATH-CAP [draft-ietf-pce-multipath]: Multipath, MaxMultipaths=1
+      Unrecognized TLVs:
+        type=71: SRPOLICY-CAPABILITY (RFC9862)
     Peer only:
       SR-PCE-CAPABILITY [RFC8664]: MSD=4
 root@pola:/pola# pola sr-policy list
@@ -176,8 +183,8 @@ Session: 10.0.255.1 (State: up, LSP-DB Sync: finished)
     LSPID: 2
     State: active
     Type: explicit
-    SrcAddr: 10.255.0.1
-    DstAddr: 10.255.0.2
+    Headend: 10.255.0.1
+    Endpoint: 10.255.0.2
     Color: 1
     Preference: 100
     SegmentList: 16002 (local=10.255.0.2) -> 16003 (local=10.255.0.3)
@@ -188,8 +195,8 @@ Session: 10.0.255.2 (State: up, LSP-DB Sync: finished)
     LSPID: 0
     State: active
     Type: explicit
-    SrcAddr: 10.255.0.2
-    DstAddr: 10.255.0.1
+    Headend: 10.255.0.2
+    Endpoint: 10.255.0.1
     Color: 1
     Preference: 100
     SegmentList: 16001 (local=10.255.0.1) -> 16003 (local=10.255.0.3)
@@ -198,10 +205,10 @@ Session: 10.0.255.3 (State: up, LSP-DB Sync: finished)
   PolicyName: pe03-policy1
     PlspID: 1
     LSPID: 0
-    State: unknown
+    State: active
     Type: explicit
-    SrcAddr: 10.0.255.3
-    DstAddr: 10.255.0.1
+    Headend: 10.0.255.3
+    Endpoint: 10.255.0.1
     Color: -
     Preference: -
     SegmentList: 16001 (local=10.255.0.1) -> 16002 (local=10.255.0.2)
@@ -221,8 +228,34 @@ root@pola:/pola# exit
 
 $ ssh clab-explicit-path-sr-mpls-pe01 -l admin
 
+RP/0/RP0/CPU0:pe01#show segment-routing traffic-eng pcc ipv4 peer detail
+Wed Dec  9 07:53:29.755 UTC
+
+PCC's peer database:
+--------------------
+
+Peer address: 10.0.255.254
+  Precedence: 255, (best PCE)
+  State up
+  Capabilities: Stateful, Update, Segment-Routing, Instantiation, SRv6
+  PCEP has been up for: 00:06:02
+  Local keepalive timer is 30 seconds
+  Remote keepalive timer is 30 seconds
+  Local dead timer is 120 seconds
+  Remote dead timer is 120 seconds
+  Authentication:
+    MD5, password: *
+  Statistics:
+    Open messages:      rx 1        |  tx 1
+    Close messages:     rx 0        |  tx 0
+    Keepalive messages: rx 13       |  tx 12
+    Error messages:     rx 0        |  tx 0
+    Report messages:    rx 0        |  tx 4
+    Update messages:    rx 0        |  tx 0
+    Initiate messages:  rx 1
+
 RP/0/RP0/CPU0:pe01#show segment-routing traffic-eng policy
-Fri Sep  4 02:43:05.239 UTC
+Wed Dec  9 07:52:25.992 UTC
 
 SR-TE policy database
 ---------------------
@@ -230,7 +263,7 @@ SR-TE policy database
 Color: 1, End-point: 10.255.0.2
   Name: srte_c_1_ep_10.255.0.2
   Status:
-    Admin: up  Operational: up for 00:00:52 (since Sep  4 02:42:12.916)
+    Admin: up  Operational: up for 00:00:49 (since Dec  9 07:51:36.594)
   Candidate-paths:
     Preference: 100 (PCEP) (active)
       Name: pe01-policy1
@@ -240,9 +273,9 @@ Color: 1, End-point: 10.255.0.2
         PLSP-ID: 1
       Constraints:
         Protection Type: unprotected-preferred
-        Maximum SID Depth: 10
+        Maximum SID Depth: 10 
       Dynamic (pce 10.0.255.254) (valid)
-        Metric Type: TE,   Path Accumulated Metric: 0
+        Metric Type: TE,   Path Accumulated Metric: 0 
           SID[0]: 16002 [Prefix-SID, 10.255.0.2]
           SID[1]: 16003 [Prefix-SID, 10.255.0.3]
   Attributes:
@@ -258,6 +291,43 @@ Color: 1, End-point: 10.255.0.2
 
 ```bash
 $ ssh clab-explicit-path-sr-mpls-pe02 -l admin
+
+admin@pe02> show path-computation-client status extensive
+
+Session              Type                        Provisioning   Status         Uptime
+  POLA               Stateful Active             On             Up              335
+
+LSP Summary
+  Total number of LSPs        : 1
+  Static LSPs                 : 0
+      P2P                     : 0
+                              : 0/0 (primary/bypass)
+      P2MP                    : 0/0 (branches/trees)
+  Externally controlled LSPs  : 0
+      P2P                     : 0
+                              : 0/0 (primary/bypass)
+      P2MP                    : 0/0 (branches/trees)
+  Externally provisioned LSPs : 1/16000 (current/limit)
+      P2P                     : 1
+                              : 1/0 (primary/bypass)
+      P2MP                    : 0/0 (branches/trees)
+  Orphaned LSPs               : 0
+
+POLA (main)
+  Delegated              : 0
+      P2P                : 0
+                         : 0/0 (primary/bypass)
+      P2MP               : 0/0 (branches/trees)
+  Externally provisioned : 1
+      P2P                : 1
+                         : 1/0 (primary/bypass)
+      P2MP               : 0/0 (branches/trees)
+  Authentication key     : configured
+
+NSR Summary
+  RE mode               : master
+  Mirror connection     : down
+  Replication status    : PCCD_REPL_INIT
 
 admin@pe02> show spring-traffic-engineering lsp detail
 E = Entropy-label Capability
@@ -293,6 +363,18 @@ Total displayed LSPs: 1 (Up: 1, Down: 0, Initializing: 0)
 
 ```bash
 $ docker exec -it clab-explicit-path-sr-mpls-pe03 vtysh
+
+pe03# show sr-te pcep pce
+PCE: POLA
+  address ip 10.0.255.254 port 4189
+    source-address ip 10.0.255.3 port 4189
+    timer keep-alive 30 min-peer-keep-alive 1 max-peer-keep-alive 255
+    timer dead-timer 120 min-peer-dead-timer 4 max-peer-dead-timer 255
+    timer pcep-request 30
+    timer delegation-timeout 10
+    timer session-timeout-interval 30
+    tcp-md5-auth pola-md5-pe03
+    pce-initiated
 
 pe03# show sr-te policy detail
 

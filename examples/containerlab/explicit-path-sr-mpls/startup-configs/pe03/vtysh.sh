@@ -7,6 +7,7 @@ vtysh -c 'conf t' \
 -c '    address ip 10.0.255.254' \
 -c '    source-address ip 10.0.255.3' \
 -c '    pce-initiated' \
+-c '    tcp-md5-auth pola-md5-pe03' \
 -c '   exit' \
 -c '   pcc' \
 -c '    peer POLA' \
