@@ -45,9 +45,9 @@ Session #0: fd00::1
   State:             up
   LSP-DB Sync:       finished
   Role:              active-stateful-pce
-  Up Time:           00:03:27
+  Up Time:           00:01:27
   Session ID:        Local=0, Peer=1
-  Transport:         tcp, auth=none
+  Transport:         tcp, auth=tcp-md5
   Timers:
                Local  Peer  Effective
     Keepalive  30     30    30
@@ -65,9 +65,12 @@ Session #0: fd00::1
       STATEFUL-PCE-CAPABILITY [RFC8231/8281]: Color
       SR-PCE-CAPABILITY [RFC8664]: Unlimited-SID-Depth
       MULTIPATH-CAP [draft-ietf-pce-multipath]: MaxMultipaths=1
+      Unrecognized TLVs:
+        type=71: SRPOLICY-CAPABILITY (RFC9862)
     Peer only:
       VENDOR-INFORMATION [RFC7470]: 2636 (Juniper Networks, Inc.)
       SR-PCE-CAPABILITY [RFC8664]: MSD=5
+      SRv6-PCE-CAPABILITY [RFC9603]: SRH-Max-SL=6, SRH-Max-End-Pop=7, SRH-Max-H-Encaps=6, SRH-Max-End-D=6
       ASSOC-TYPE-LIST [RFC8697]:
         Path Protection Association (0x0001) [RFC8745]
       MULTIPATH-CAP [draft-ietf-pce-multipath]: MaxMultipaths=128, Weighted
@@ -76,9 +79,9 @@ Session #1: fd00::2
   State:             up
   LSP-DB Sync:       finished
   Role:              active-stateful-pce
-  Up Time:           00:03:29
+  Up Time:           00:01:24
   Session ID:        Local=0, Peer=1
-  Transport:         tcp, auth=none
+  Transport:         tcp, auth=tcp-md5
   Timers:
                Local  Peer  Effective
     Keepalive  30     30    30
@@ -96,9 +99,12 @@ Session #1: fd00::2
       STATEFUL-PCE-CAPABILITY [RFC8231/8281]: Color
       SR-PCE-CAPABILITY [RFC8664]: Unlimited-SID-Depth
       MULTIPATH-CAP [draft-ietf-pce-multipath]: MaxMultipaths=1
+      Unrecognized TLVs:
+        type=71: SRPOLICY-CAPABILITY (RFC9862)
     Peer only:
       VENDOR-INFORMATION [RFC7470]: 2636 (Juniper Networks, Inc.)
       SR-PCE-CAPABILITY [RFC8664]: MSD=5
+      SRv6-PCE-CAPABILITY [RFC9603]: SRH-Max-SL=6, SRH-Max-End-Pop=7, SRH-Max-H-Encaps=6, SRH-Max-End-D=6
       ASSOC-TYPE-LIST [RFC8697]:
         Path Protection Association (0x0001) [RFC8745]
       MULTIPATH-CAP [draft-ietf-pce-multipath]: MaxMultipaths=128, Weighted
@@ -136,11 +142,11 @@ Session: fd00::1 (State: up, LSP-DB Sync: finished)
     LSPID: 0
     State: active
     Type: explicit
-    SrcAddr: fd00:ffff::1
-    DstAddr: fd00:ffff:2:0:1::
+    Headend: fd00:ffff::1
+    Endpoint: fd00:ffff:2:0:1::
     Color: 1
     Preference: 100
-    SegmentList: fd00:ffff:3:0:1:: (local=fd00:ffff::3) -> fd00:ffff:4:0:1:: (local=fd00:ffff::4) -> fd00:ffff:2:0:1:: (local=fd00:ffff::2)
+    SegmentList: fd00:ffff:3:0:1:: (local=fd00:ffff::3, behavior=END) -> fd00:ffff:4:0:1:: (local=fd00:ffff::4, behavior=END) -> fd00:ffff:2:0:1:: (local=fd00:ffff::2, behavior=END)
 
 Session: fd00::2 (State: up, LSP-DB Sync: finished)
   PolicyName: pe02-policy1
@@ -148,11 +154,11 @@ Session: fd00::2 (State: up, LSP-DB Sync: finished)
     LSPID: 0
     State: active
     Type: explicit
-    SrcAddr: fd00:ffff::2
-    DstAddr: fd00:ffff:1:0:1::
+    Headend: fd00:ffff::2
+    Endpoint: fd00:ffff:1:0:1::
     Color: 1
     Preference: 100
-    SegmentList: fd00:ffff:4:0:1:: (local=fd00:ffff::4) -> fd00:ffff:3:0:1:: (local=fd00:ffff::3) -> fd00:ffff:1:0:1:: (local=fd00:ffff::1)
+    SegmentList: fd00:ffff:4:0:1:: (local=fd00:ffff::4, behavior=END) -> fd00:ffff:3:0:1:: (local=fd00:ffff::3, behavior=END) -> fd00:ffff:1:0:1:: (local=fd00:ffff::1, behavior=END)
 ```
 
 Enter container pe01 and check SR Policy
@@ -164,6 +170,23 @@ Enter container pe01 and check SR Policy
 root@pola:/pola# exit
 
 $ ssh clab-explicit-path-srv6-l3vpn-pe01 -l admin
+
+admin@pe01> show path-computation-client status
+
+Session              Type                        Provisioning   Status         Uptime
+  POLA               Stateful Active             On             Up              407
+
+LSP Summary
+  Total number of LSPs        : 1
+  Static LSPs                 : 0
+  Externally controlled LSPs  : 0
+  Externally provisioned LSPs : 1/16000 (current/limit)
+  Orphaned LSPs               : 0
+
+POLA (main)
+  Delegated              : 0
+  Externally provisioned : 1
+  Authentication key     : configured
 
 admin@pe01> show path-computation-client lsp
 
