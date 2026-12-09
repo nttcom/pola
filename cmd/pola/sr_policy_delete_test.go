@@ -53,7 +53,7 @@ func TestNewSRPolicyDeleteCmd_RunE(t *testing.T) {
 		require.NoError(t, cmd.Flags().Set("file", filepath.Join(t.TempDir(), "missing.yaml")))
 		err := cmd.RunE(cmd, []string{})
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "failed to open file")
+		assert.Contains(t, err.Error(), "failed to read file")
 	})
 
 	t.Run("invalid YAML syntax", func(t *testing.T) {
@@ -65,7 +65,18 @@ func TestNewSRPolicyDeleteCmd_RunE(t *testing.T) {
 		require.NoError(t, cmd.Flags().Set("file", path))
 		err := cmd.RunE(cmd, []string{})
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "YAML syntax error")
+		assert.Contains(t, err.Error(), "failed to parse file")
+	})
+
+	t.Run("unknown key is rejected", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "policy.yaml")
+		require.NoError(t, os.WriteFile(path, []byte("srPolicy:\n  colour: 100\n"), 0o600))
+
+		cmd := newTestSRPolicyDeleteCmd(nil)
+		require.NoError(t, cmd.Flags().Set("file", path))
+		err := cmd.RunE(cmd, []string{})
+		require.ErrorContains(t, err, "field colour not found")
 	})
 
 	t.Run("success delegates to deleteSRPolicy", func(t *testing.T) {

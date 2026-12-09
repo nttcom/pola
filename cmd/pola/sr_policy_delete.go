@@ -9,12 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 
 	pb "github.com/nttcom/pola/api/pola/v1"
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc/status"
-	yaml "gopkg.in/yaml.v2"
 
 	"github.com/nttcom/pola/cmd/pola/grpc"
 )
@@ -32,21 +30,9 @@ func newSRPolicyDeleteCmd(c *cli) *cobra.Command {
 				return errors.New("file path option \"-f filepath\" is mandatory")
 			}
 
-			//nolint:gosec // path is provided by the operator.
-			f, err := os.Open(filepath)
+			inputData, err := readInputFile(filepath)
 			if err != nil {
-				return fmt.Errorf("failed to open file \"%s\": %w", filepath, err)
-			}
-			defer func() {
-				if err := f.Close(); err != nil {
-					//nolint:errcheck // best-effort warning; no fallback if stderr fails
-					fmt.Fprintf(cmd.ErrOrStderr(), "warning: failed to close file \"%s\": %v\n", filepath, err)
-				}
-			}()
-
-			var inputData inputFormat
-			if err := yaml.NewDecoder(f).Decode(&inputData); err != nil {
-				return fmt.Errorf("YAML syntax error in file \"%s\": %w", filepath, err)
+				return err
 			}
 
 			if err := deleteSRPolicy(cmd.OutOrStdout(), inputData, c.jsonFmt, c.client); err != nil {

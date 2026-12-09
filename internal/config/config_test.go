@@ -104,6 +104,26 @@ global:
 	assert.Contains(t, err.Error(), "grpc-server")
 }
 
+func TestReadConfigFile_RejectsDuplicateKeysAndMultipleDocuments(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		body        string
+		errContains string
+	}{
+		"duplicate key":      {body: validConfig + "  usidMode: true\n  usidMode: false\n", errContains: "already defined"},
+		"multiple documents": {body: validConfig + "---\n" + validConfig, errContains: "multiple"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := config.ReadConfigFile(writeConfig(t, tt.body))
+			require.ErrorContains(t, err, tt.errContains)
+		})
+	}
+}
+
 func TestReadConfigFile_FileNotFound(t *testing.T) {
 	t.Parallel()
 
@@ -367,8 +387,6 @@ global:
 	}
 }
 
-// yaml.v3 decodes an unquoted integer scalar into a string field without
-// error; pin this behavior since Port is typed as string.
 func TestReadConfigFile_UnquotedIntegerPort(t *testing.T) {
 	t.Parallel()
 
