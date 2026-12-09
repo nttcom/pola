@@ -1,4 +1,4 @@
-name: srv6-usid-dynamic-path-loose-source-routing-sfc
+name: dynamic-path-srv6-usid-sfc
 topology:
   kinds:
     xrd:

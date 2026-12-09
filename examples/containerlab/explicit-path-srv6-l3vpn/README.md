@@ -21,14 +21,14 @@ prepare these images.
 Deploy the Containerlab network:
 
 ```bash
-cd pola/examples/containerlab/srv6-explicit-path-l3vpn
+cd pola/examples/containerlab/explicit-path-srv6-l3vpn
 sudo containerlab deploy
 ```
 
 Wait for vJunos-router startup after `sudo containerlab deploy` (it takes several minutes).
 
 ```bash
-$ docker logs clab-srv6-explicit-path-l3vpn-p01 -f
+$ docker logs clab-explicit-path-srv6-l3vpn-p01 -f
 <snip.>
 2026-09-04 02:52:01,816: launch     INFO Startup complete in: 0:01:52.157110
 ```
@@ -38,7 +38,7 @@ $ docker logs clab-srv6-explicit-path-l3vpn-p01 -f
 Connect to PCEP container, check PCEP session and SR policy
 
 ```bash
-$ docker exec -it clab-srv6-explicit-path-l3vpn-pola bash
+$ docker exec -it clab-explicit-path-srv6-l3vpn-pola bash
 
 root@pola:/pola# pola session
 Session #0: fd00::1
@@ -163,7 +163,7 @@ Enter container pe01 and check SR Policy
 ```bash
 root@pola:/pola# exit
 
-$ ssh clab-srv6-explicit-path-l3vpn-pe01 -l admin
+$ ssh clab-explicit-path-srv6-l3vpn-pe01 -l admin
 
 admin@pe01> show path-computation-client lsp
 
@@ -231,7 +231,7 @@ Enter container host01 and check SRv6-TE
 ```bash
 admin@pe01> exit
 
-$ docker exec -it clab-srv6-explicit-path-l3vpn-host01 /bin/bash
+$ docker exec -it clab-explicit-path-srv6-l3vpn-host01 /bin/bash
 
 host01:/# ping -c 3 192.168.2.1
 PING 192.168.2.1 (192.168.2.1) 56(84) bytes of data.
@@ -253,7 +253,7 @@ The FRR container has no tcpdump, so run the host's tcpdump inside the container
 network namespace with `nsenter`:
 
 ```bash
-$ sudo nsenter -t $(docker inspect -f '{{.State.Pid}}' clab-srv6-explicit-path-l3vpn-pe01) -n tcpdump -nni eth1
+$ sudo nsenter -t $(docker inspect -f '{{.State.Pid}}' clab-explicit-path-srv6-l3vpn-pe01) -n tcpdump -nni eth1
 libibverbs: Warning: couldn't open config directory '/etc/libibverbs.d'.
 tcpdump: verbose output suppressed, use -v[v]... for full protocol decode
 listening on eth1, link-type EN10MB (Ethernet), snapshot length 262144 bytes
@@ -275,7 +275,7 @@ Also, you can analyze with Wireshark on your Local PC
 ([ref: Packet capture & Wireshark](https://containerlab.dev/manual/wireshark/)).
 
 ```bash
-ssh $clab_host 'sudo nsenter -t $(docker inspect -f "{{.State.Pid}}" clab-srv6-explicit-path-l3vpn-pe01) -n tcpdump -U -nni eth1 -w -' | wireshark -k -i -
+ssh $clab_host 'sudo nsenter -t $(docker inspect -f "{{.State.Pid}}" clab-explicit-path-srv6-l3vpn-pe01) -n tcpdump -U -nni eth1 -w -' | wireshark -k -i -
 ```
 
 ### Cleanup

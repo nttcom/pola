@@ -1,4 +1,4 @@
-name: srv6-explicit-path-l3vpn
+name: explicit-path-srv6-l3vpn
 topology:
   kinds:
     juniper_vjunosrouter:
