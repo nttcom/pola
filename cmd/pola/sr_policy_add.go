@@ -13,9 +13,9 @@ import (
 	"os"
 
 	"github.com/spf13/cobra"
+	"go.yaml.in/yaml/v4"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/status"
-	yaml "gopkg.in/yaml.v2"
 
 	pb "github.com/nttcom/pola/api/pola/v1"
 	"github.com/nttcom/pola/cmd/pola/grpc"
@@ -39,21 +39,9 @@ func newSRPolicyAddCmd(c *cli) *cobra.Command {
 				return errors.New("file path option \"-f filepath\" is mandatory")
 			}
 
-			//nolint:gosec // path is provided by the operator.
-			f, err := os.Open(filepath)
+			inputData, err := readInputFile(filepath)
 			if err != nil {
-				return fmt.Errorf("failed to open file \"%s\": %w", filepath, err)
-			}
-			defer func() {
-				if err := f.Close(); err != nil {
-					//nolint:errcheck // best-effort warning; no fallback if stderr fails
-					fmt.Fprintf(cmd.ErrOrStderr(), "warning: failed to close file \"%s\": %v\n", filepath, err)
-				}
-			}()
-
-			inputData := inputFormat{}
-			if err := yaml.NewDecoder(f).Decode(&inputData); err != nil {
-				return fmt.Errorf("YAML syntax error in file \"%s\": %w", filepath, err)
+				return err
 			}
 
 			if err := addSRPolicy(cmd.OutOrStdout(), cmd.ErrOrStderr(), inputData, c.jsonFmt, noSIDValidateFlag, c.client); err != nil {
@@ -143,6 +131,21 @@ type srPolicy struct {
 type inputFormat struct {
 	SRPolicy srPolicy `yaml:"srPolicy"`
 	ASN      uint32   `yaml:"asn"`
+}
+
+func readInputFile(path string) (inputFormat, error) {
+	//nolint:gosec // path is provided by the operator.
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return inputFormat{}, fmt.Errorf("failed to read file %q: %w", path, err)
+	}
+
+	var in inputFormat
+	if err := yaml.Load(data, &in, yaml.WithKnownFields()); err != nil {
+		return inputFormat{}, fmt.Errorf("failed to parse file %q: %w", path, err)
+	}
+
+	return in, nil
 }
 
 const (

@@ -114,8 +114,8 @@ func isConditional(keyword string) bool {
 	return keyword == "if" || keyword == "then" || keyword == "else"
 }
 
-// TestSchemaRejectsUnknownProperties checks that the schema rejects unknown
-// keys, matching the YAML loader's KnownFields(true) behavior.
+// TestSchemaRejectsUnknownProperties ensures the schema matches the YAML
+// loader's strict unknown-field handling.
 func TestSchemaRejectsUnknownProperties(t *testing.T) {
 	t.Parallel()
 

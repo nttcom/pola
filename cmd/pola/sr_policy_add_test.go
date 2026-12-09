@@ -15,11 +15,11 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v4"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
-	yaml "gopkg.in/yaml.v2"
 
 	pb "github.com/nttcom/pola/api/pola/v1"
 	"github.com/nttcom/pola/pkg/server"
@@ -162,7 +162,7 @@ func TestNewSRPolicyAddCmd_RunE(t *testing.T) {
 		require.NoError(t, cmd.Flags().Set("file", filepath.Join(t.TempDir(), "missing.yaml")))
 		err := cmd.RunE(cmd, []string{})
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "failed to open file")
+		assert.Contains(t, err.Error(), "failed to read file")
 	})
 
 	t.Run("invalid YAML syntax", func(t *testing.T) {
@@ -174,7 +174,18 @@ func TestNewSRPolicyAddCmd_RunE(t *testing.T) {
 		require.NoError(t, cmd.Flags().Set("file", path))
 		err := cmd.RunE(cmd, []string{})
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "YAML syntax error")
+		assert.Contains(t, err.Error(), "failed to parse file")
+	})
+
+	t.Run("unknown key is rejected", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "policy.yaml")
+		require.NoError(t, os.WriteFile(path, []byte("srPolicy:\n  colour: 100\n"), 0o600))
+
+		cmd := newTestSRPolicyAddCmd(nil)
+		require.NoError(t, cmd.Flags().Set("file", path))
+		err := cmd.RunE(cmd, []string{})
+		require.ErrorContains(t, err, "field colour not found")
 	})
 
 	t.Run("success delegates to addSRPolicy", func(t *testing.T) {
@@ -743,7 +754,7 @@ func TestCandidatePathPreferencePresence(t *testing.T) {
 			t.Parallel()
 
 			var cp candidatePath
-			require.NoError(t, yaml.Unmarshal([]byte(tt.yaml), &cp))
+			require.NoError(t, yaml.Load([]byte(tt.yaml), &cp))
 
 			got, err := buildPBCandidatePath(cp)
 			require.NoError(t, err)
@@ -762,7 +773,7 @@ func TestSegmentYAMLKeys(t *testing.T) {
 		require.Equal(t, uint16(0x0030), table.BehaviorUN)
 
 		var got explicitPath
-		require.NoError(t, yaml.Unmarshal([]byte("segmentList:\n"+
+		require.NoError(t, yaml.Load([]byte("segmentList:\n"+
 			"  - sid: \"2001:db8:1005::\"\n"+
 			"    behavior: 0x0030\n"+
 			"  - localAddr: 192.0.2.3\n"+
@@ -781,7 +792,7 @@ func TestSegmentYAMLKeys(t *testing.T) {
 		t.Parallel()
 
 		var got explicitPath
-		require.Error(t, yaml.Unmarshal([]byte("segmentList:\n  - sid: \"2001:db8:1005::\"\n    behavior: 65536\n"), &got))
+		require.Error(t, yaml.Load([]byte("segmentList:\n  - sid: \"2001:db8:1005::\"\n    behavior: 65536\n"), &got))
 	})
 }
 

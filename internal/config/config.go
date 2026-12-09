@@ -13,7 +13,7 @@ import (
 	"os"
 	"strconv"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/nttcom/pola/pkg/logger"
 	"github.com/nttcom/pola/pkg/packet/pcep"
@@ -89,27 +89,18 @@ type Config struct {
 
 // ReadConfigFile reads and parses the config file.
 func ReadConfigFile(configFile string) (Config, error) {
-	c := &Config{}
-
 	//nolint:gosec // path is explicitly provided by the operator.
-	f, err := os.Open(configFile)
+	data, err := os.ReadFile(configFile)
 	if err != nil {
-		return *c, fmt.Errorf("failed to open config file %q: %w", configFile, err)
-	}
-	defer func() {
-		if err := f.Close(); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: failed to close file \"%s\": %v\n", configFile, err)
-		}
-	}()
-
-	dec := yaml.NewDecoder(f)
-	dec.KnownFields(true)
-
-	if err := dec.Decode(c); err != nil {
-		return *c, fmt.Errorf("failed to parse config file %q: %w", configFile, err)
+		return Config{}, fmt.Errorf("failed to read config file %q: %w", configFile, err)
 	}
 
-	return *c, nil
+	var c Config
+	if err := yaml.Load(data, &c, yaml.WithKnownFields()); err != nil {
+		return Config{}, fmt.Errorf("failed to parse config file %q: %w", configFile, err)
+	}
+
+	return c, nil
 }
 
 // RFC 5440 §7.3 default Keepalive.
