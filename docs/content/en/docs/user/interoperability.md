@@ -9,8 +9,8 @@ description: PCC interoperability, vendor-specific encodings, and known issues.
 
 | Data plane | Implementations | Where |
 | ---------- | --------------- | ----- |
-| SR-MPLS | Cisco IOS-XR, Juniper Junos, FRRouting | sr-mpls-explicit-path lab and scenario tests |
-| SRv6 full SID | Juniper Junos | srv6-explicit-path-l3vpn lab |
+| SR-MPLS | Cisco IOS-XR, Juniper Junos, FRRouting | explicit-path-sr-mpls lab and scenario tests |
+| SRv6 full SID | Juniper Junos | explicit-path-srv6-l3vpn lab |
 | SRv6 uSID | Juniper Junos (headend); Cisco IOS-XR (PCC and transit) | uSID labs and scenario tests |
 | SRv6 uSID | Huawei VRP | Previously verified; not tested with current releases; no lab in the repository |
 

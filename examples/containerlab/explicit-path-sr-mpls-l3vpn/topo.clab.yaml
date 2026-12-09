@@ -1,4 +1,4 @@
-name: sr-mpls-explicit-path-l3vpn
+name: explicit-path-sr-mpls-l3vpn
 topology:
   nodes:
     pola:

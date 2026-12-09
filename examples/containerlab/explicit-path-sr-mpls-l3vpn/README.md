@@ -23,7 +23,7 @@ Deploy the Containerlab network:
 
 ```bash
 git clone https://github.com/nttcom/pola
-cd pola/examples/containerlab/sr-mpls-explicit-path-l3vpn
+cd pola/examples/containerlab/explicit-path-sr-mpls-l3vpn
 
 sudo containerlab deploy
 ```
@@ -33,7 +33,7 @@ sudo containerlab deploy
 Connect to PCEP container, check PCEP session and SR policy
 
 ```bash
-$ docker exec -it clab-sr-mpls-explicit-path-l3vpn-pola bash
+$ docker exec -it clab-explicit-path-sr-mpls-l3vpn-pola bash
 
 root@pola:/pola# pola session
 Session #0: 10.0.255.1
@@ -135,7 +135,7 @@ Enter container pe01 and check SR Policy
 ```bash
 root@pola:/pola# exit
 
-$ docker exec -it clab-sr-mpls-explicit-path-l3vpn-pe01 vtysh
+$ docker exec -it clab-explicit-path-sr-mpls-l3vpn-pe01 vtysh
 
 pe01# show sr-te pcep session
 
@@ -183,7 +183,7 @@ Endpoint: 10.255.0.3  Color: 1  Name: pe01-policy1  BSID: -  Status: Active
 Add Color setting
 
 ```bash
-$ docker exec -it clab-sr-mpls-explicit-path-l3vpn-pe01 bash
+$ docker exec -it clab-explicit-path-sr-mpls-l3vpn-pe01 bash
 bash-5.1# vtysh -c 'conf t' -c 'router bgp 65000' -c 'address-family ipv4 vpn' -c 'neighbor 10.255.0.3 route-map color1 in'
 bash-5.1# exit
 ```
@@ -192,7 +192,7 @@ The VPN route is now resolved through the SR Policy. Its label stack is the segm
 `pe01-policy1`, without the first SID because p01 is directly connected:
 
 ```bash
-$ docker exec -it clab-sr-mpls-explicit-path-l3vpn-pe01 vtysh
+$ docker exec -it clab-explicit-path-sr-mpls-l3vpn-pe01 vtysh
 pe01# show ip route vrf cust-a 192.168.1.0/24
 Routing entry for 192.168.1.0/24
   Known via "bgp", distance 20, metric 0, vrf cust-a, best
@@ -206,7 +206,7 @@ Check SR header with tcpdump
 Send traffic from host01:
 
 ```bash
-$ docker exec -it clab-sr-mpls-explicit-path-l3vpn-host01 bash
+$ docker exec -it clab-explicit-path-sr-mpls-l3vpn-host01 bash
 host01:/# ping -c 3 192.168.1.2
 PING 192.168.1.2 (192.168.1.2) 56(84) bytes of data.
 64 bytes from 192.168.1.2: icmp_seq=1 ttl=62 time=0.121 ms
@@ -222,7 +222,7 @@ Capture on the containerlab host. The FRR container has no tcpdump, so run the h
 tcpdump inside the container's network namespace with `nsenter`:
 
 ```bash
-$ sudo nsenter -t $(docker inspect -f '{{.State.Pid}}' clab-sr-mpls-explicit-path-l3vpn-p01) -n tcpdump -nni eth1
+$ sudo nsenter -t $(docker inspect -f '{{.State.Pid}}' clab-explicit-path-sr-mpls-l3vpn-p01) -n tcpdump -nni eth1
 tcpdump: verbose output suppressed, use -v[v]... for full protocol decode
 listening on eth1, link-type EN10MB (Ethernet), snapshot length 262144 bytes
 11:49:10.756424 MPLS (label 16004, exp 0, ttl 63) (label 16003, exp 0, ttl 63) (label 17, exp 0, [S], ttl 63) IP 192.168.0.2 > 192.168.1.2: ICMP echo request, id 4028, seq 1, length 64
@@ -237,7 +237,7 @@ Also, you can analyze with Wireshark on your Local PC
 ([ref: Packet capture & Wireshark](https://containerlab.dev/manual/wireshark/)).
 
 ```bash
-ssh $clab_host 'sudo nsenter -t $(docker inspect -f "{{.State.Pid}}" clab-sr-mpls-explicit-path-l3vpn-p01) -n tcpdump -U -nni eth1 -w -' | wireshark -k -i -
+ssh $clab_host 'sudo nsenter -t $(docker inspect -f "{{.State.Pid}}" clab-explicit-path-sr-mpls-l3vpn-p01) -n tcpdump -U -nni eth1 -w -' | wireshark -k -i -
 ```
 
 ### Cleanup

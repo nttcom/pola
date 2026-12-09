@@ -1,4 +1,4 @@
-name: sr-mpls-explicit-path
+name: explicit-path-sr-mpls
 topology:
   kinds:
     xrd:

@@ -16,7 +16,7 @@ sudo bash -c "$(curl -sL https://get.containerlab.dev)"
 
 ### Cisco XRd
 
-Used by `sr-mpls-explicit-path`, `srv6-usid-dynamic-path`, `srv6-usid-dynamic-path-loose-source-routing-sfc`, `flex-algo-sr-mpls` and `flex-algo-srv6-usid`.
+Used by `explicit-path-sr-mpls`, `dynamic-path-srv6-usid`, `dynamic-path-srv6-usid-sfc`, `flex-algo-sr-mpls`, and `flex-algo-srv6-usid`.
 
 Configure sysctl on host
 
@@ -50,7 +50,7 @@ docker load -i <xrd>.tar.gz
 
 ### Juniper vJunos-router
 
-Used by every example except `sr-mpls-explicit-path-l3vpn`.
+Used by every example except `explicit-path-sr-mpls-l3vpn`.
 
 Install Juniper vJunos-router using [Vrnetlab](https://containerlab.dev/manual/vrnetlab/)
 
@@ -72,7 +72,7 @@ $ docker builder prune -a
 
 ### MPLS kernel modules
 
-Used by the FRRouting nodes of `sr-mpls-explicit-path` and `sr-mpls-explicit-path-l3vpn`.
+Used by the FRRouting nodes of `explicit-path-sr-mpls` and `explicit-path-sr-mpls-l3vpn`.
 
 ```bash
 sudo modprobe mpls_router
@@ -82,6 +82,13 @@ sudo modprobe mpls_iptunnel
 
 ## Conventions
 
+* Lab directories are named `<feature>-<data-plane>[-<use-case>]`, following the
+  `test/scenario/<feature>/<data-plane>` layout of the [scenario tests](../../test/scenario):
+  * `<feature>`: what Pola does in the lab: `explicit-path`, `dynamic-path`, or `flex-algo`.
+  * `<data-plane>`: `sr-mpls`, `srv6` (full SID), or `srv6-usid`.
+  * `<use-case>` (optional): a service or application built on top, such as `l3vpn` or `sfc`.
+* The Containerlab lab name (`name:` in `topo.clab.yaml`) equals the directory name,
+  so containers are named `clab-<directory>-<node>`.
 * Topology files use `topo.clab.yaml`.
 * The Pola helper node is named `pola` across all examples.
 * Daemons are expected to start automatically unless a README explicitly says otherwise.

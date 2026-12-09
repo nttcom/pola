@@ -25,14 +25,14 @@ Deploy the Containerlab network:
 
 ```bash
 git clone https://github.com/nttcom/pola
-cd pola/examples/containerlab/sr-mpls-explicit-path
+cd pola/examples/containerlab/explicit-path-sr-mpls
 sudo containerlab deploy
 ```
 
 Wait for vJunos-router startup after `sudo containerlab deploy` (it takes several minutes).
 
 ```bash
-$ docker logs clab-sr-mpls-explicit-path-pe02 -f
+$ docker logs clab-explicit-path-sr-mpls-pe02 -f
 <snip.>
 2026-09-04 02:39:47,060: launch     INFO Startup complete in: 0:01:44.963738
 ```
@@ -42,7 +42,7 @@ $ docker logs clab-sr-mpls-explicit-path-pe02 -f
 Connect to PCEP container, check PCEP session and SR policy
 
 ```bash
-$ docker exec -it clab-sr-mpls-explicit-path-pola bash
+$ docker exec -it clab-explicit-path-sr-mpls-pola bash
 
 root@pola:/pola# pola session
 Session #0: 10.0.255.1
@@ -219,7 +219,7 @@ Enter each PCC and check the installed SR Policy
 ```bash
 root@pola:/pola# exit
 
-$ ssh clab-sr-mpls-explicit-path-pe01 -l admin
+$ ssh clab-explicit-path-sr-mpls-pe01 -l admin
 
 RP/0/RP0/CPU0:pe01#show segment-routing traffic-eng policy
 Fri Sep  4 02:43:05.239 UTC
@@ -257,7 +257,7 @@ Color: 1, End-point: 10.255.0.2
 ```
 
 ```bash
-$ ssh clab-sr-mpls-explicit-path-pe02 -l admin
+$ ssh clab-explicit-path-sr-mpls-pe02 -l admin
 
 admin@pe02> show spring-traffic-engineering lsp detail
 E = Entropy-label Capability
@@ -292,7 +292,7 @@ Total displayed LSPs: 1 (Up: 1, Down: 0, Initializing: 0)
 ```
 
 ```bash
-$ docker exec -it clab-sr-mpls-explicit-path-pe03 vtysh
+$ docker exec -it clab-explicit-path-sr-mpls-pe03 vtysh
 
 pe03# show sr-te policy detail
 
