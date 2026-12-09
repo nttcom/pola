@@ -73,10 +73,11 @@ func parsePrefix(address string) (netip.Prefix, error) {
 	return prefix.Masked(), nil
 }
 
-// Covers reports whether addr is covered by a peer prefix.
-// The kernel rejects TCP segments without a valid MD5 signature from covered addresses.
+// Covers reports whether addr matches a peer prefix.
+// The kernel rejects TCP segments with invalid or missing MD5 signatures.
+// netip.Prefix.Contains rejects zoned addresses.
 func Covers(peers []Peer, addr netip.Addr) bool {
-	addr = addr.Unmap()
+	addr = addr.Unmap().WithZone("")
 
 	return slices.ContainsFunc(peers, func(p Peer) bool { return p.Prefix.Contains(addr) })
 }

@@ -59,6 +59,7 @@ func TestCovers(t *testing.T) {
 	peers := []tcpmd5.Peer{
 		{Prefix: netip.MustParsePrefix("192.0.2.1/32"), Key: "k"},
 		{Prefix: netip.MustParsePrefix("198.51.100.0/24"), Key: "k"},
+		{Prefix: netip.MustParsePrefix("fe80::/64"), Key: "k"},
 	}
 
 	tests := map[string]struct {
@@ -66,6 +67,8 @@ func TestCovers(t *testing.T) {
 		addr  string
 		want  bool
 	}{
+		"zoned link-local":  {peers: peers, addr: "fe80::1%eth0", want: true},
+		"zoned unlisted":    {peers: peers, addr: "fe81::1%eth0", want: false},
 		"host entry":        {peers: peers, addr: "192.0.2.1", want: true},
 		"inside a prefix":   {peers: peers, addr: "198.51.100.77", want: true},
 		"unlisted peer":     {peers: peers, addr: "192.0.2.2", want: false},
