@@ -30,6 +30,7 @@ GOLICENSES_VERSION    := $(shell go list -m -f '{{.Version}}' github.com/google/
 
 LICENSES_TEMPLATE         := licenses/report.md.tmpl
 LICENSES_OUTPUT           := licenses/THIRD_PARTY_LICENSES.md
+LICENSES_OUTPUT_DOCS      := licenses/THIRD_PARTY_LICENSES_DOCS.md
 LICENSES_OUTPUT_EXAMPLES  := licenses/THIRD_PARTY_LICENSES_EXAMPLES.md
 
 .PHONY: \
@@ -57,6 +58,9 @@ LICENSES_OUTPUT_EXAMPLES  := licenses/THIRD_PARTY_LICENSES_EXAMPLES.md
 	test-coverage-diff \
 	image \
 	image-debug \
+	docs-setup \
+	docs-serve \
+	docs-build \
 	licenses \
 	check-licenses \
 	fetch-gobgp \
@@ -121,7 +125,7 @@ lint-python: ## Lint and format-check Python code
 	ruff format --check $(PYTHON_DIRS)
 
 lint-markdown: ## Lint Markdown
-	markdownlint '**/*.md' --ignore node_modules
+	markdownlint '**/*.md' --ignore '**/node_modules/**'
 
 # Verify SHA pins and their version comments without modifying workflows.
 lint-actions: ## Verify GitHub Actions are pinned to commit SHAs
@@ -178,22 +182,38 @@ image: ## Build production Docker image
 		--load \
 		.
 
-image-debug: ## Build debug Docker image (adds a shell and network tools)
+image-debug: ## Build debug Docker image (includes network tools, Vim, and Bash completion)
 	docker buildx build \
 		-t $(IMAGE):$(TAG)-debug \
 		-f build/package/Dockerfile.debug \
 		--load \
 		.
 
-licenses: ## Generate third-party license files for the root and examples modules
+docs-setup: ## Install documentation site dependencies (Hugo must be installed separately)
+	@command -v hugo >/dev/null || (echo "Hugo (extended or withdeploy, >= 0.170.0) is required: https://gohugo.io/installation/ (macOS: brew install hugo)"; exit 1)
+	@command -v go >/dev/null || (echo "Go is required (Hugo fetches Docsy as a Go module): https://go.dev/dl/"; exit 1)
+	@command -v npm >/dev/null || (echo "npm is required (Node.js 24): https://nodejs.org/"; exit 1)
+	cd docs && npm ci
+
+docs-serve: ## Serve the documentation site locally
+	cd docs && npm run serve
+
+docs-build: ## Build the documentation site with the /pola/ base path and check links
+	cd docs && npm run build:production -- --panicOnWarning --baseURL /pola/ --destination public
+	cd docs && npm run check:links
+
+licenses: ## Generate third-party license files for the root, docs, and examples modules
 	go tool go-licenses report --include_tests --ignore $(shell go list -m) \
 		--template=$(LICENSES_TEMPLATE) ./... > $(LICENSES_OUTPUT)
+	cd docs && go run github.com/google/go-licenses/v2@$(GOLICENSES_VERSION) report --include_tests \
+		--ignore $$(go list -m) \
+		--template=../$(LICENSES_TEMPLATE) all > ../$(LICENSES_OUTPUT_DOCS)
 	cd examples && go run github.com/google/go-licenses/v2@$(GOLICENSES_VERSION) report --include_tests \
 		--ignore $$(go list -m) --ignore github.com/nttcom/pola \
 		--template=../$(LICENSES_TEMPLATE) ./... > ../$(LICENSES_OUTPUT_EXAMPLES)
 
 check-licenses: licenses ## Verify third-party license files are up to date
-	git diff --exit-code -- $(LICENSES_OUTPUT) $(LICENSES_OUTPUT_EXAMPLES)
+	git diff --exit-code -- $(LICENSES_OUTPUT) $(LICENSES_OUTPUT_DOCS) $(LICENSES_OUTPUT_EXAMPLES)
 
 fetch-gobgp: ## Fetch gobgp/gobgpd binaries into test/bin
 	mkdir -p $(TEST_BIN_DIR)
@@ -214,7 +234,7 @@ test-scenario: test-deps ## Run containerlab scenario tests
 test-scenario-parallel: PYTEST_ARGS = -s -n 4 --dist loadgroup
 test-scenario-parallel: test-scenario ## Run containerlab scenario tests, one lab per worker
 
-ci: check-proto check-licenses lint build test test-examples test-coverage-diff ## Run the same checks as CI
+ci: check-proto check-licenses lint build test test-examples test-coverage-diff ## Run local CI checks (CI skips check-proto)
 
 release: ## Cut a release: make release VERSION=X.Y.Z
 	@if [ -z "$(VERSION)" ]; then echo "Usage: make release VERSION=X.Y.Z"; exit 1; fi

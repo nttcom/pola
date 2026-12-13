@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"strconv"
 )
 
 // AddressFamily identifies an IP address family.
@@ -16,11 +17,11 @@ import (
 type AddressFamily uint8
 
 const (
-	// AFUnspecified means no address family was specified.
+	// AFUnspecified means no address family is specified.
 	AFUnspecified AddressFamily = iota
-	// AFIPv4 means IPv4.
+	// AFIPv4 identifies IPv4.
 	AFIPv4
-	// AFIPv6 means IPv6.
+	// AFIPv6 identifies IPv6.
 	AFIPv6
 )
 
@@ -100,18 +101,52 @@ func (af AddressFamily) MarshalText() ([]byte, error) { return []byte(af.String(
 // MarshalText implements encoding.TextMarshaler.
 func (dp DataPlane) MarshalText() ([]byte, error) { return []byte(dp.String()), nil }
 
-// Plane pairs an address family with a data plane.
-// It is the unit of scope used by the TED, CSPF, and SR abstractions.
+// Algorithm identifies an IGP algorithm (RFC 9350 §4).
+// Value 0 is the default SPF; values 128–255 identify Flexible Algorithms.
+type Algorithm uint8
+
+const (
+	// AlgorithmSPF is the default SPF algorithm.
+	AlgorithmSPF Algorithm = 0
+	// FlexAlgoMin is the first Flexible Algorithm number.
+	FlexAlgoMin Algorithm = 128
+	// FlexAlgoMax is the last Flexible Algorithm number.
+	FlexAlgoMax Algorithm = 255
+)
+
+// IsFlexAlgo reports whether a is a Flexible Algorithm.
+func (a Algorithm) IsFlexAlgo() bool { return a >= FlexAlgoMin }
+
+// Validate reports whether a is a supported IGP algorithm.
+// Only SPF (0) and Flexible Algorithms (128–255) are supported.
+func (a Algorithm) Validate() error {
+	if a == AlgorithmSPF || a.IsFlexAlgo() {
+		return nil
+	}
+
+	return fmt.Errorf("algorithm %d is not supported; use 0 (SPF) or 128-255 (Flex-Algo)", uint8(a))
+}
+
+// String returns the decimal representation of a.
+func (a Algorithm) String() string { return strconv.FormatUint(uint64(a), 10) }
+
+// Plane identifies the underlay for path computation by address family,
+// data plane, and IGP algorithm.
 type Plane struct {
 	Family    AddressFamily `json:"family"`
 	DataPlane DataPlane     `json:"dataPlane"`
+	Algorithm Algorithm     `json:"algorithm"`
 }
 
-// Validate reports an error for an unspecified or unsupported plane combination.
+// Validate checks whether the plane combination is supported.
 // SRv6 requires IPv6.
 func (p Plane) Validate() error {
 	if !p.Family.IsValid() {
 		return errors.New("address family must be specified")
+	}
+
+	if err := p.Algorithm.Validate(); err != nil {
+		return err
 	}
 
 	switch p.DataPlane {

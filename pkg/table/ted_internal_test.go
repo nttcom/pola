@@ -165,7 +165,7 @@ func TestPrintNodePrefixes(t *testing.T) {
 	t.Run("prefix with SID", func(t *testing.T) {
 		t.Parallel()
 
-		node := &LsNode{Prefixes: []*LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SidIndex: 10, HasSidIndex: true}}}
+		node := &LsNode{Prefixes: []*LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []PrefixSID{{Index: 10}}}}}
 
 		var buf bytes.Buffer
 		printNodePrefixes(&errWriter{w: &buf}, node)

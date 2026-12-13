@@ -48,7 +48,8 @@ type ExplicitPath struct {
 // The zero value represents an unknown candidate path type.
 type CandidatePath struct {
 	// Preference selects the active candidate path (RFC 9256 §2.7).
-	Preference uint32        `json:"preference"`
+	// nil means the PCC did not report a preference.
+	Preference *uint32       `json:"preference,omitempty"`
 	Dynamic    *DynamicPath  `json:"dynamic,omitempty"`
 	Explicit   *ExplicitPath `json:"explicit,omitempty"`
 }
@@ -58,8 +59,9 @@ type SRPolicy struct {
 	// Headend and Endpoint identify the policy (RFC 9256 §2.1).
 	Headend  netip.Addr `json:"headend"`
 	Endpoint netip.Addr `json:"endpoint"`
-	Color    uint32     `json:"color"`
-	Name     string     `json:"policyName"`
+	// Color is nil if not reported by the PCC; RFC 9863 allows a value of 0.
+	Color *uint32 `json:"color,omitempty"`
+	Name  string  `json:"policyName"`
 
 	// Router IDs are populated for display when resolvable from the TED.
 	HeadendRouterID  string `json:"headendRouterId,omitempty"`
@@ -83,8 +85,8 @@ func NewSRPolicy(
 	segmentList []Segment,
 	headend netip.Addr,
 	endpoint netip.Addr,
-	color uint32,
-	preference uint32,
+	color *uint32,
+	preference *uint32,
 	lspID uint16,
 	state PolicyState,
 ) *SRPolicy {
@@ -106,8 +108,6 @@ func NewSRPolicy(
 // PolicyDiff contains SR Policy parameters that can be changed.
 type PolicyDiff struct {
 	Name        *string
-	Color       *uint32
-	Preference  *uint32
 	SegmentList []Segment
 	LSPID       uint16
 	State       PolicyState
@@ -120,14 +120,6 @@ func (p *SRPolicy) Update(df PolicyDiff) {
 	p.LSPID = df.LSPID
 	if df.Name != nil {
 		p.Name = *df.Name
-	}
-
-	if df.Color != nil {
-		p.Color = *df.Color
-	}
-
-	if df.Preference != nil {
-		p.CandidatePath.Preference = *df.Preference
 	}
 
 	if df.SegmentList != nil {
@@ -285,6 +277,9 @@ type SegmentSRv6 struct {
 	RemoteAddr netip.Addr    `json:"remoteAddr,omitzero"`
 	Structure  *SIDStructure `json:"sidStructure,omitempty"`
 	USid       bool          `json:"uSid,omitempty"`
+	// SidAbsent indicates that the SID is omitted (RFC 9603 §4.3.1, S flag).
+	// The NAI identifies the segment.
+	SidAbsent bool `json:"sidAbsent,omitempty"`
 	// Behavior is the TED-advertised endpoint behavior (RFC 9603 §4.3.1).
 	// Zero means unknown; BehaviorOrDerived derives it from other fields.
 	Behavior uint16 `json:"behavior,omitempty"`
@@ -294,9 +289,18 @@ type SegmentSRv6 struct {
 	RemoteIfaceID *uint32 `json:"remoteIfaceId,omitempty"`
 }
 
-// SidString returns the SRv6 SID as a string.
+// SidString returns the SID, or SIDAbsentString if absent.
 func (seg SegmentSRv6) SidString() string {
+	if seg.SidAbsent {
+		return SIDAbsentString
+	}
+
 	return seg.Sid.String()
+}
+
+// NewSIDAbsentSegmentSRv6 creates an SRv6 segment with no SID (RFC 9603 §4.3.1, S flag).
+func NewSIDAbsentSegmentSRv6() SegmentSRv6 {
+	return SegmentSRv6{SidAbsent: true}
 }
 
 // Family reports the data plane this segment belongs to.
@@ -335,43 +339,42 @@ func NewSegmentSRv6(sid SRv6SID) SegmentSRv6 {
 	}
 }
 
-// NewSegmentSRv6WithNodeInfo creates a new SRv6 segment with the given SID and enriches it with node information from the TED.
-func NewSegmentSRv6WithNodeInfo(sid SRv6SID, n *LsNode) (SegmentSRv6, error) {
-	seg := SegmentSRv6{
-		Sid: sid,
-	}
+// NewSegmentSRv6FromLsSrv6SID enriches an SRv6 segment with TED data.
+func NewSegmentSRv6FromLsSrv6SID(sid SRv6SID, s *LsSrv6SID) (SegmentSRv6, error) {
+	seg := SegmentSRv6{Sid: sid}
 
-	var found bool
-
-	for _, srv6SID := range n.SRv6SIDs {
-		if srv6SID == nil || len(srv6SID.Sids) == 0 {
-			continue
-		}
-
-		addr, err := netip.ParseAddr(srv6SID.Sids[FirstSIDIndex])
-		if err != nil {
-			return seg, fmt.Errorf("SRv6 SID %q is invalid: %w", srv6SID.Sids[FirstSIDIndex], err)
-		}
-
-		seg.LocalAddr = addr
-
-		seg.Structure = srv6SID.SIDStructure.Clone()
-		seg.Behavior = srv6SID.EndpointBehavior.Behavior
-
-		if IsUSidBehavior(srv6SID.EndpointBehavior.Behavior) {
-			seg.USid = true
-		}
-
-		found = true
-
-		break
-	}
-
-	if !found {
+	if s == nil || len(s.Sids) == 0 {
 		return seg, errors.New("no SRv6 SIDs available")
 	}
 
+	addr, err := netip.ParseAddr(s.Sids[FirstSIDIndex])
+	if err != nil {
+		return seg, fmt.Errorf("SRv6 SID %q is invalid: %w", s.Sids[FirstSIDIndex], err)
+	}
+
+	seg.LocalAddr = addr
+	seg.Structure = s.SIDStructure.Clone()
+	seg.Behavior = s.EndpointBehavior.Behavior
+
+	if IsUSidBehavior(s.EndpointBehavior.Behavior) {
+		seg.USid = true
+	}
+
 	return seg, nil
+}
+
+// NewSegmentSRv6WithNodeInfo enriches an SRv6 segment with the node's SID
+// for the specified algorithm.
+func NewSegmentSRv6WithNodeInfo(sid SRv6SID, n *LsNode, algo Algorithm) (SegmentSRv6, error) {
+	for _, srv6SID := range n.SRv6SIDs {
+		if srv6SID == nil || Algorithm(srv6SID.EndpointBehavior.Algorithm) != algo || len(srv6SID.Sids) == 0 {
+			continue
+		}
+
+		return NewSegmentSRv6FromLsSrv6SID(sid, srv6SID)
+	}
+
+	return SegmentSRv6{Sid: sid}, errors.New("no SRv6 SIDs available")
 }
 
 // SegmentSRMPLS represents an SR-MPLS segment.
@@ -391,9 +394,22 @@ type SegmentSRMPLS struct {
 	RemoteIfaceID *uint32 `json:"remoteIfaceId,omitempty"`
 }
 
-// SidString returns the SR-MPLS SID as a string.
+// SIDAbsentString is the string representation of an absent SID.
+const SIDAbsentString = "absent"
+
+// SidString returns the SID, or SIDAbsentString if absent.
 func (seg SegmentSRMPLS) SidString() string {
+	if seg.SidAbsent {
+		return SIDAbsentString
+	}
+
 	return strconv.FormatUint(uint64(seg.Sid), 10)
+}
+
+// NewSIDAbsentSegmentSRMPLS creates an SR-MPLS segment with no SID
+// (RFC 8664 §4.3.1, S flag).
+func NewSIDAbsentSegmentSRMPLS() SegmentSRMPLS {
+	return SegmentSRMPLS{SidAbsent: true}
 }
 
 // Family reports the data plane this segment belongs to.
@@ -413,7 +429,8 @@ func NewSegmentSRMPLS(sid uint32) SegmentSRMPLS {
 
 // Equal reports whether this SRv6 segment is equal to another.
 func (seg SegmentSRv6) Equal(other SegmentSRv6) bool {
-	return seg.Sid == other.Sid &&
+	return seg.SidAbsent == other.SidAbsent &&
+		seg.Sid == other.Sid &&
 		seg.LocalAddr == other.LocalAddr &&
 		seg.RemoteAddr == other.RemoteAddr &&
 		seg.USid == other.USid &&

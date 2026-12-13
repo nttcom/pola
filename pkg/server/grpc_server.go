@@ -93,7 +93,7 @@ type APIServer struct {
 	pb.UnimplementedPCEServiceServer
 }
 
-// NewAPIServer creates and registers a new gRPC API server for PCE operations.
+// NewAPIServer creates and registers a gRPC API server.
 func NewAPIServer(pce *Server, grpcServer *grpc.Server, usidMode bool, lg *logger.Logger) *APIServer {
 	s := &APIServer{
 		pce:        pce,
@@ -178,6 +178,10 @@ func enrichSRv6Segment(srv6Seg table.SegmentSRv6, segment *pb.Segment, usidMode 
 		srv6Seg.USid = true
 	}
 
+	if srv6Seg.SidAbsent && segment.GetSidStructure() != "" {
+		return srv6Seg, errors.New("sidStructure describes a SID and cannot be set when sidAbsent is set")
+	}
+
 	if structure, err := parseSidStructure(segment.GetSidStructure()); err != nil {
 		return srv6Seg, err
 	} else if structure != nil {
@@ -187,7 +191,7 @@ func enrichSRv6Segment(srv6Seg table.SegmentSRv6, segment *pb.Segment, usidMode 
 	if s := segment.GetLocalAddr(); s != "" {
 		la, err := netip.ParseAddr(s)
 		if err != nil {
-			return srv6Seg, fmt.Errorf("invalid localAddr %q for SID %s: %w", s, segment.GetSid(), err)
+			return srv6Seg, fmt.Errorf("invalid localAddr %q for SID %s: %w", s, segmentLabel(segment), err)
 		}
 
 		srv6Seg.LocalAddr = la
@@ -196,7 +200,7 @@ func enrichSRv6Segment(srv6Seg table.SegmentSRv6, segment *pb.Segment, usidMode 
 	if s := segment.GetRemoteAddr(); s != "" {
 		ra, err := netip.ParseAddr(s)
 		if err != nil {
-			return srv6Seg, fmt.Errorf("invalid remoteAddr %q for SID %s: %w", s, segment.GetSid(), err)
+			return srv6Seg, fmt.Errorf("invalid remoteAddr %q for SID %s: %w", s, segmentLabel(segment), err)
 		}
 
 		srv6Seg.RemoteAddr = ra
@@ -204,7 +208,7 @@ func enrichSRv6Segment(srv6Seg table.SegmentSRv6, segment *pb.Segment, usidMode 
 
 	if b := segment.GetBehavior(); b != 0 {
 		if b > math.MaxUint16 {
-			return srv6Seg, fmt.Errorf("invalid behavior %d for SID %s: exceeds a 16-bit endpoint behavior code", b, segment.GetSid())
+			return srv6Seg, fmt.Errorf("invalid behavior %d for SID %s: exceeds a 16-bit endpoint behavior code", b, segmentLabel(segment))
 		}
 
 		srv6Seg.Behavior = uint16(b)
@@ -219,7 +223,7 @@ func enrichSRMPLSSegment(mplsSeg table.SegmentSRMPLS, segment *pb.Segment) (tabl
 	if s := segment.GetLocalAddr(); s != "" {
 		la, err := netip.ParseAddr(s)
 		if err != nil {
-			return mplsSeg, fmt.Errorf("invalid localAddr %q for SID %s: %w", s, segment.GetSid(), err)
+			return mplsSeg, fmt.Errorf("invalid localAddr %q for SID %s: %w", s, segmentLabel(segment), err)
 		}
 
 		mplsSeg.LocalAddr = la
@@ -228,7 +232,7 @@ func enrichSRMPLSSegment(mplsSeg table.SegmentSRMPLS, segment *pb.Segment) (tabl
 	if s := segment.GetRemoteAddr(); s != "" {
 		ra, err := netip.ParseAddr(s)
 		if err != nil {
-			return mplsSeg, fmt.Errorf("invalid remoteAddr %q for SID %s: %w", s, segment.GetSid(), err)
+			return mplsSeg, fmt.Errorf("invalid remoteAddr %q for SID %s: %w", s, segmentLabel(segment), err)
 		}
 
 		mplsSeg.RemoteAddr = ra
@@ -240,10 +244,86 @@ func enrichSRMPLSSegment(mplsSeg table.SegmentSRMPLS, segment *pb.Segment) (tabl
 	return mplsSeg, nil
 }
 
-func newEnrichedSegment(segment *pb.Segment, usidMode bool) (table.Segment, error) {
+// newSegmentFromPB builds the bare segment. For SID-absent segments, the NAI
+// and data_plane identify the segment type; RFC 8664 / RFC 9603 §4.3.1
+// requires S=1 and F=0.
+func newSegmentFromPB(segment *pb.Segment) (table.Segment, error) {
+	dataPlane := segment.GetDataPlane()
+
+	if segment.GetSidAbsent() {
+		if segment.GetLocalAddr() == "" {
+			return nil, errors.New("sidAbsent requires localAddr to identify the segment")
+		}
+
+		// Legacy v1 clients encode SID-absent SR-MPLS segments as sid "0".
+		legacyMPLS := segment.GetSid() == "0" && dataPlane != pb.DataPlane_DATA_PLANE_SRV6
+		if segment.GetSid() != "" && !legacyMPLS {
+			return nil, fmt.Errorf("sid %q must be empty when sidAbsent is set", segment.GetSid())
+		}
+
+		if legacyMPLS && dataPlane == pb.DataPlane_DATA_PLANE_UNSPECIFIED {
+			dataPlane = pb.DataPlane_DATA_PLANE_SR_MPLS
+		}
+
+		switch dataPlane {
+		case pb.DataPlane_DATA_PLANE_SR_MPLS:
+			return table.NewSIDAbsentSegmentSRMPLS(), nil
+		case pb.DataPlane_DATA_PLANE_SRV6:
+			return table.NewSIDAbsentSegmentSRv6(), nil
+		default:
+			return nil, errors.New("dataPlane is required when sidAbsent is set")
+		}
+	}
+
 	seg, err := table.NewSegment(segment.GetSid())
 	if err != nil {
-		return nil, newStatus(codes.InvalidArgument, ReasonInvalidRequest, "invalid SID %q: %v", segment.GetSid(), err)
+		return nil, fmt.Errorf("invalid SID %q: %w", segment.GetSid(), err)
+	}
+
+	if dataPlane != pb.DataPlane_DATA_PLANE_UNSPECIFIED && dataPlane != dataPlaneToPB(seg) {
+		return nil, fmt.Errorf("dataPlane %s does not match SID %q", dataPlane, segment.GetSid())
+	}
+
+	return seg, nil
+}
+
+// dataPlaneToPB returns the data plane used by a segment.
+func dataPlaneToPB(seg table.Segment) pb.DataPlane {
+	switch seg.(type) {
+	case table.SegmentSRv6:
+		return pb.DataPlane_DATA_PLANE_SRV6
+	case table.SegmentSRMPLS:
+		return pb.DataPlane_DATA_PLANE_SR_MPLS
+	default:
+		return pb.DataPlane_DATA_PLANE_UNSPECIFIED
+	}
+}
+
+// validateSRMPLSSegmentFields rejects SRv6-only fields on an SR-MPLS segment.
+func validateSRMPLSSegmentFields(segment *pb.Segment) error {
+	if segment.GetSidStructure() != "" {
+		return fmt.Errorf("sidStructure is valid only for SRv6 segments (SID %s)", segmentLabel(segment))
+	}
+
+	if segment.GetBehavior() != 0 {
+		return fmt.Errorf("behavior is valid only for SRv6 segments (SID %s)", segmentLabel(segment))
+	}
+
+	return nil
+}
+
+func segmentLabel(segment *pb.Segment) string {
+	if segment.GetSidAbsent() {
+		return table.SIDAbsentString
+	}
+
+	return segment.GetSid()
+}
+
+func newEnrichedSegment(segment *pb.Segment, usidMode bool) (table.Segment, error) {
+	seg, err := newSegmentFromPB(segment)
+	if err != nil {
+		return nil, newStatus(codes.InvalidArgument, ReasonInvalidRequest, "%s", err.Error())
 	}
 
 	switch v := seg.(type) {
@@ -259,6 +339,10 @@ func newEnrichedSegment(segment *pb.Segment, usidMode bool) (table.Segment, erro
 
 		return enriched, nil
 	case table.SegmentSRMPLS:
+		if err := validateSRMPLSSegmentFields(segment); err != nil {
+			return nil, newStatus(codes.InvalidArgument, ReasonInvalidRequest, "%s", err.Error())
+		}
+
 		enriched, err := enrichSRMPLSSegment(v, segment)
 		if err != nil {
 			return nil, newStatus(codes.InvalidArgument, ReasonInvalidRequest, "%s", err.Error())
@@ -323,13 +407,13 @@ func addrFromOptionalSlice(b []byte) (netip.Addr, error) {
 	return addr.Unmap(), nil
 }
 
-// resolvePreference normalizes the proto3 zero value to table.DefaultPreference (RFC 9256 §2.7).
-func resolvePreference(preference uint32) uint32 {
-	if preference == 0 {
+// resolvePreference returns the default preference when unset (RFC 9256 §2.7).
+func resolvePreference(cp *pb.CandidatePath) uint32 {
+	if cp == nil || cp.Preference == nil {
 		return table.DefaultPreference
 	}
 
-	return preference
+	return cp.GetPreference()
 }
 
 // resolvePolicy resolves a CreateSRPolicyRequest into a resolvedPath.
@@ -341,7 +425,7 @@ func resolvePolicy(s *APIServer, req *pb.CreateSRPolicyRequest) (resolvedPath, e
 		return resolvedPath{}, err
 	}
 
-	preference := resolvePreference(policy.GetCandidatePath().GetPreference())
+	preference := resolvePreference(policy.GetCandidatePath())
 
 	switch cp := policy.GetCandidatePath().GetPath().(type) {
 	case *pb.CandidatePath_Dynamic:
@@ -353,8 +437,8 @@ func resolvePolicy(s *APIServer, req *pb.CreateSRPolicyRequest) (resolvedPath, e
 	}
 }
 
-// routerIDsForCSPF returns the router IDs CSPF needs.
-// Address-form endpoints are resolved via the TED and can still use dynamic paths (§3.6).
+// routerIDsForCSPF resolves endpoint addresses to router IDs for CSPF.
+// Address-form endpoints can also use dynamic paths (RFC 9256 §3.6).
 func routerIDsForCSPF(ted *table.LsTED, spec table.EndpointSpec) (headendRouterID, endpointRouterID string, err error) {
 	if spec.UsesRouterID() {
 		return spec.HeadendRouterID, spec.EndpointRouterID, nil
@@ -405,22 +489,35 @@ func resolveDynamicPolicy(s *APIServer, req *pb.CreateSRPolicyRequest, spec tabl
 		return resolvedPath{}, err
 	}
 
-	metricType, err := getMetricType(dyn.GetMetric())
+	algo, metricType, err := algorithmAndMetricFromPB(dyn)
 	if err != nil {
 		return resolvedPath{}, err
 	}
 
-	scope, err := resolvePathScope(ted, headendRouterID, dyn.GetUnderlayFamily(), dyn.GetDataPlane())
+	// Check the FAD first; without one, plane resolution would report a
+	// misleading error because the headend cannot have a valid SID for the algorithm.
+	if algo.IsFlexAlgo() {
+		if _, ok := ted.FlexAlgoDefinition(algo); !ok {
+			return resolvedPath{}, newStatus(codes.FailedPrecondition, ReasonFlexAlgoDefinitionNotFound,
+				"no Flex-Algo definition for algorithm %s in the TED", algo)
+		}
+	}
+
+	plane, err := resolvePlaneForRequest(ted, headendRouterID, dyn.GetUnderlayFamily(), dyn.GetDataPlane(), algo)
 	if err != nil {
 		return resolvedPath{}, err
 	}
 
-	segmentList, err := computeDynamicSegmentList(headendRouterID, endpointRouterID, dyn.GetWaypoints(), metricType, scope, ted)
+	segmentList, err := computeDynamicSegmentList(ted, cspf.Request{
+		Src: headendRouterID, Dst: endpointRouterID,
+		Waypoints: waypointsFromPB(dyn.GetWaypoints()),
+		Plane:     plane, Metric: metricType,
+	})
 	if err != nil {
 		return resolvedPath{}, err
 	}
 
-	spec.UnderlayFamily = scope.Plane.Family
+	spec.UnderlayFamily = plane.Family
 
 	headend, endpoint, err := spec.Resolve(ted)
 	if err != nil {
@@ -428,10 +525,10 @@ func resolveDynamicPolicy(s *APIServer, req *pb.CreateSRPolicyRequest, spec tabl
 	}
 
 	// Endpoint and underlay address families are independent; cross-AF policies are supported (§1.3).
-	if endpointFamily := table.FamilyOfAddr(endpoint); scope.Plane.Family.IsValid() && endpointFamily != scope.Plane.Family {
+	if endpointFamily := table.FamilyOfAddr(endpoint); plane.Family.IsValid() && endpointFamily != plane.Family {
 		s.logger.Warn("cross address-family SR Policy",
 			logger.String("endpointFamily", endpointFamily.String()),
-			logger.String("underlayFamily", scope.Plane.Family.String()),
+			logger.String("underlayFamily", plane.Family.String()),
 			logger.String("policyName", req.GetSrPolicy().GetPolicyName()))
 	}
 
@@ -440,10 +537,47 @@ func resolveDynamicPolicy(s *APIServer, req *pb.CreateSRPolicyRequest, spec tabl
 		Endpoint:    endpoint,
 		SegmentList: segmentList,
 		CandidatePath: table.CandidatePath{
-			Preference: preference,
-			Dynamic:    &table.DynamicPath{Metric: metricType, Plane: scope.Plane, Waypoints: waypointsFromPB(dyn.GetWaypoints())},
+			Preference: new(preference),
+			// Flex-Algo's effective metric comes from the FAD, so it must be
+			// resolved again on recomputation to reflect FAD changes.
+			Dynamic: &table.DynamicPath{Metric: metricType, Plane: plane, Waypoints: waypointsFromPB(dyn.GetWaypoints())},
 		},
 	}, nil
+}
+
+func algorithmFromPB(v uint32) (table.Algorithm, error) {
+	if v > math.MaxUint8 {
+		return 0, newStatus(codes.InvalidArgument, ReasonInvalidRequest, "algorithm %d exceeds 255", v)
+	}
+
+	a := table.Algorithm(v)
+	if err := a.Validate(); err != nil {
+		return 0, newStatus(codes.InvalidArgument, ReasonInvalidRequest, "%s", err.Error())
+	}
+
+	return a, nil
+}
+
+// algorithmAndMetricFromPB parses the algorithm and metric. The metric is
+// required for default SPF and must be unset for Flex-Algo, which derives
+// it from the FAD.
+func algorithmAndMetricFromPB(dyn *pb.DynamicPath) (table.Algorithm, table.MetricType, error) {
+	algo, err := algorithmFromPB(dyn.GetAlgorithm())
+	if err != nil {
+		return 0, table.UnspecifiedMetric, err
+	}
+
+	if !algo.IsFlexAlgo() {
+		metricType, err := getMetricType(dyn.GetMetric())
+		return algo, metricType, err
+	}
+
+	if dyn.GetMetric() != pb.MetricType_METRIC_TYPE_UNSPECIFIED {
+		return 0, table.UnspecifiedMetric, newStatus(codes.InvalidArgument, ReasonInvalidRequest,
+			"metric must not be set for Flex-Algo %s; the metric comes from the Flex-Algo definition", algo)
+	}
+
+	return algo, table.UnspecifiedMetric, nil
 }
 
 func waypointsFromPB(pbWaypoints []*pb.Waypoint) []table.Waypoint {
@@ -462,17 +596,8 @@ func waypointsFromPB(pbWaypoints []*pb.Waypoint) []table.Waypoint {
 	return waypoints
 }
 
-func computeDynamicSegmentList(headendRouterID, endpointRouterID string, pbWaypoints []*pb.Waypoint, metricType table.MetricType, scope cspf.PathScope, ted *table.LsTED) ([]table.Segment, error) {
-	if waypoints := waypointsFromPB(pbWaypoints); len(waypoints) > 0 {
-		segs, err := cspf.WithLooseSourceRouting(headendRouterID, endpointRouterID, waypoints, metricType, scope, ted)
-		if err != nil {
-			return nil, statusFromCSPFError(err)
-		}
-
-		return segs, nil
-	}
-
-	segs, err := cspf.CSPF(headendRouterID, endpointRouterID, metricType, scope, ted)
+func computeDynamicSegmentList(ted *table.LsTED, req cspf.Request) ([]table.Segment, error) {
+	segs, err := cspf.Compute(ted, req)
 	if err != nil {
 		return nil, statusFromCSPFError(err)
 	}
@@ -515,7 +640,7 @@ func resolveExplicitPolicy(s *APIServer, spec table.EndpointSpec, explicit *pb.E
 		Endpoint:    endpoint,
 		SegmentList: segmentList,
 		CandidatePath: table.CandidatePath{
-			Preference: preference,
+			Preference: new(preference),
 			Explicit:   &table.ExplicitPath{SegmentList: segmentList},
 		},
 	}, nil
@@ -534,7 +659,7 @@ func sendSRPolicyRequest(s *APIServer, input *pb.CreateSRPolicyRequest, path res
 		SegmentList:   path.SegmentList,
 		Headend:       path.Headend,
 		Endpoint:      path.Endpoint,
-		Color:         inputSRPolicy.GetColor(),
+		Color:         new(inputSRPolicy.GetColor()),
 		CandidatePath: path.CandidatePath,
 	}
 
@@ -543,17 +668,26 @@ func sendSRPolicyRequest(s *APIServer, input *pb.CreateSRPolicyRequest, path res
 
 		srPolicy.PlspID = id
 		if err := pcepSession.SendPCUpdate(srPolicy); err != nil {
-			return newStatus(codes.Internal, ReasonPCEPRequestFailed, "failed to send PC update: %v", err)
+			return pcepSendStatus(err, "send PC update")
 		}
 	} else {
 		s.logger.Debug("Request to create SR Policy")
 
 		if err := pcepSession.RequestSRPolicyCreated(srPolicy); err != nil {
-			return newStatus(codes.Internal, ReasonPCEPRequestFailed, "failed to request SR policy creation: %v", err)
+			return pcepSendStatus(err, "request SR policy creation")
 		}
 	}
 
 	return nil
+}
+
+// pcepSendStatus treats a session closed after lookup as not found.
+func pcepSendStatus(err error, action string) error {
+	if errors.Is(err, ErrSessionClosed) {
+		return newStatus(codes.NotFound, ReasonPCEPSessionNotFound, "failed to %s: %v", action, err)
+	}
+
+	return newStatus(codes.Internal, ReasonPCEPRequestFailed, "failed to %s: %v", action, err)
 }
 
 // CreateSRPolicy creates a new SR Policy.
@@ -578,7 +712,7 @@ func (s *APIServer) CreateSRPolicy(_ context.Context, req *pb.CreateSRPolicyRequ
 	return &pb.CreateSRPolicyResponse{}, nil
 }
 
-// validateEndpointFamilies checks that headend and endpoint use the same address family.
+// validateEndpointFamilies checks that the headend and endpoint have the same address family.
 func validateEndpointFamilies(path resolvedPath) error {
 	if path.Headend.IsValid() && path.Endpoint.IsValid() &&
 		table.FamilyOfAddr(path.Headend) != table.FamilyOfAddr(path.Endpoint) {
@@ -689,11 +823,9 @@ func (s *APIServer) DeleteSRPolicy(_ context.Context, input *pb.DeleteSRPolicyRe
 	}
 
 	srPolicy := table.SRPolicy{
-		Name:          inputSRPolicy.GetPolicyName(),
-		SegmentList:   segmentList,
-		Endpoint:      endpoint,
-		Color:         inputSRPolicy.GetColor(),
-		CandidatePath: table.CandidatePath{Preference: table.DefaultPreference},
+		Name:        inputSRPolicy.GetPolicyName(),
+		SegmentList: segmentList,
+		Endpoint:    endpoint,
 	}
 
 	id, exists := pcepSession.SearchPlspID(inputSRPolicy.GetColor(), endpoint)
@@ -705,7 +837,7 @@ func (s *APIServer) DeleteSRPolicy(_ context.Context, input *pb.DeleteSRPolicyRe
 
 	srPolicy.PlspID = id
 	if err := pcepSession.RequestSRPolicyDeleted(srPolicy); err != nil {
-		return nil, newStatus(codes.Internal, ReasonPCEPRequestFailed, "failed to send PC delete: %v", err)
+		return nil, pcepSendStatus(err, "send PC delete")
 	}
 
 	return &pb.DeleteSRPolicyResponse{}, nil
@@ -812,14 +944,27 @@ const (
 	ValidationDelete ValidationKind = "Delete"
 )
 
+// validateColorInput rejects unset and zero colors (RFC 9256 §2.1).
+func validateColorInput(policy *pb.SRPolicy) error {
+	if policy.Color == nil {
+		return errors.New("policy.Color must be set")
+	}
+
+	if policy.GetColor() == 0 {
+		return errors.New("policy.Color must not be zero")
+	}
+
+	return nil
+}
+
 var validator = map[ValidationKind]func(policy *pb.SRPolicy, asn uint32) error{
 	ValidationAdd: func(policy *pb.SRPolicy, asn uint32) error {
 		if policy.PeerAddr == nil {
 			return errors.New("policy.PeerAddr must not be nil")
 		}
 
-		if policy.GetColor() == 0 {
-			return errors.New("policy.Color must not be zero")
+		if err := validateColorInput(policy); err != nil {
+			return err
 		}
 
 		if err := validateEndpointSpecInput(policy); err != nil {
@@ -843,8 +988,8 @@ var validator = map[ValidationKind]func(policy *pb.SRPolicy, asn uint32) error{
 			return errors.New("policy.PeerAddr must not be nil")
 		}
 
-		if policy.GetColor() == 0 {
-			return errors.New("policy.Color must not be zero")
+		if err := validateColorInput(policy); err != nil {
+			return err
 		}
 
 		if len(policy.GetEndpoint()) == 0 {
@@ -929,9 +1074,9 @@ func tedNode(ted *table.LsTED, routerID string) (*table.LsNode, bool) {
 	return node, true
 }
 
-// resolvePlane resolves the requested underlay plane, defaulting to the
-// node's unique viable plane when unspecified.
-func resolvePlane(node *table.LsNode, pbFamily pb.AddressFamily, pbDataPlane pb.DataPlane) (table.Plane, error) {
+// resolvePlane resolves the requested plane, inferring it from the node
+// when either the address family or data plane is unspecified.
+func resolvePlane(node *table.LsNode, pbFamily pb.AddressFamily, pbDataPlane pb.DataPlane, algo table.Algorithm) (table.Plane, error) {
 	family, err := fromPBAddressFamily(pbFamily)
 	if err != nil {
 		return table.Plane{}, newStatus(codes.InvalidArgument, ReasonInvalidRequest, "%s", err.Error())
@@ -943,7 +1088,7 @@ func resolvePlane(node *table.LsNode, pbFamily pb.AddressFamily, pbDataPlane pb.
 	}
 
 	if family.IsValid() && dataPlane != table.DPUnspecified {
-		plane := table.Plane{Family: family, DataPlane: dataPlane}
+		plane := table.Plane{Family: family, DataPlane: dataPlane, Algorithm: algo}
 		if err := plane.Validate(); err != nil {
 			return table.Plane{}, newStatus(codes.InvalidArgument, ReasonInvalidRequest, "%s", err.Error())
 		}
@@ -951,26 +1096,21 @@ func resolvePlane(node *table.LsNode, pbFamily pb.AddressFamily, pbDataPlane pb.
 		return plane, nil
 	}
 
-	plane, err := node.ResolvePlane(family, dataPlane)
+	plane, err := node.ResolvePlane(family, dataPlane, algo)
 	if err != nil {
-		return table.Plane{}, newStatus(codes.FailedPrecondition, ReasonTEDDataIncomplete, "%s", err.Error())
+		return table.Plane{}, newStatus(codes.FailedPrecondition, ReasonTEDDataIncomplete, "%s (algorithm %s)", err.Error(), algo)
 	}
 
 	return plane, nil
 }
 
-func resolvePathScope(ted *table.LsTED, routerID string, pbFamily pb.AddressFamily, pbDataPlane pb.DataPlane) (cspf.PathScope, error) {
+func resolvePlaneForRequest(ted *table.LsTED, routerID string, pbFamily pb.AddressFamily, pbDataPlane pb.DataPlane, algo table.Algorithm) (table.Plane, error) {
 	node, ok := tedNode(ted, routerID)
 	if !ok {
-		return cspf.PathScope{}, newStatus(codes.InvalidArgument, ReasonInvalidRequest, "no node with router ID %s", routerID)
+		return table.Plane{}, newStatus(codes.InvalidArgument, ReasonInvalidRequest, "no node with router ID %s", routerID)
 	}
 
-	plane, err := resolvePlane(node, pbFamily, pbDataPlane)
-	if err != nil {
-		return cspf.PathScope{}, err
-	}
-
-	return cspf.PathScope{Plane: plane}, nil
+	return resolvePlane(node, pbFamily, pbDataPlane, algo)
 }
 
 func getMetricType(metricType pb.MetricType) (table.MetricType, error) {
@@ -983,6 +1123,8 @@ func getMetricType(metricType pb.MetricType) (table.MetricType, error) {
 		return table.DelayMetric, nil
 	case pb.MetricType_METRIC_TYPE_HOPCOUNT:
 		return table.HopcountMetric, nil
+	case pb.MetricType_METRIC_TYPE_MIN_DELAY:
+		return table.MinDelayMetric, nil
 	default:
 		return 0, newStatus(codes.InvalidArgument, ReasonInvalidRequest, "unknown metric type: %v", metricType)
 	}
@@ -1036,19 +1178,14 @@ func (s *APIServer) GetSessionList(_ context.Context, req *pb.GetSessionListRequ
 // DeleteSession deletes a PCEP session.
 func (s *APIServer) DeleteSession(_ context.Context, req *pb.DeleteSessionRequest) (*pb.DeleteSessionResponse, error) {
 	pce := s.pce
-	// A session being torn down need not be synced.
+
 	ss, err := resolveSession(pce, req.GetPeerAddr(), false)
 	if err != nil {
 		return nil, err
 	}
 
-	if err := ss.SendClose(pcep.CloseReasonNoExplanationProvided); err != nil {
-		return nil, newStatus(codes.Internal, ReasonPCEPRequestFailed, "failed to send close message: %v", err)
-	}
-
-	// A PCEP Close only notifies the peer; the TCP connection and the server-side
-	// session state have to be torn down here as well.
-	pce.closeSession(ss)
+	// Deletion succeeds even if the Close cannot be delivered.
+	pce.terminateSession(ss)
 
 	return &pb.DeleteSessionResponse{}, nil
 }

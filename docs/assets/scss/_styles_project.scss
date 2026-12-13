@@ -1,0 +1,102 @@
+// Pola styling on top of Docsy. Palette variables live in _variables_project.scss.
+
+@use 'sass:color';
+
+$pola-hero-logo-size: 10rem;
+
+// -- Navbar ------------------------------------------------------------------
+
+[data-bs-theme='light'] {
+  .td-navbar {
+    --td-navbar-bg-color: #{$pola-bg};
+
+    .navbar-brand__name {
+      color: $pola-slate;
+      font-weight: $font-weight-bold;
+    }
+
+    .nav-link {
+      color: $pola-muted;
+      font-weight: $font-weight-bold;
+
+      &:hover,
+      &:focus-visible {
+        color: $pola-slate;
+      }
+
+      &.active {
+        color: $pola-slate;
+      }
+    }
+  }
+
+  // Borderless gray pill search box, in the navbar and the sidebar.
+  .td-search__input {
+    background-color: #eee;
+    border-color: transparent;
+    border-radius: 2rem;
+
+    &:focus {
+      background-color: $white;
+      border-color: $primary;
+    }
+  }
+}
+
+// -- Home page ---------------------------------------------------------------
+
+[data-bs-theme='dark'] .td-box--light {
+  color: var(--bs-body-color);
+  background-color: var(--bs-tertiary-bg);
+
+  .td-arrow-down::before {
+    border-top-color: var(--bs-tertiary-bg);
+  }
+}
+
+.td-box--light {
+  .pola-hero__logo {
+    width: $pola-hero-logo-size;
+    height: $pola-hero-logo-size;
+    margin-bottom: 1rem;
+  }
+
+  .pola-hero__title {
+    margin: 0;
+    font-size: clamp(2.75rem, 1.5rem + 5vw, 4.5rem);
+    font-weight: $font-weight-bold;
+    line-height: 1.1;
+  }
+
+  .pola-hero__subtitle {
+    margin: 0.75rem auto 2rem;
+    max-width: 40rem;
+    font-size: $h5-font-size;
+    font-weight: $font-weight-semibold;
+  }
+
+  .pola-hero__summary {
+    margin: 0 auto 2rem;
+    max-width: 44rem;
+    font-size: $font-size-base;
+    font-weight: $font-weight-normal;
+  }
+
+  .pola-hero__note {
+    margin: 0;
+    font-size: $font-size-sm;
+    font-weight: $font-weight-normal;
+  }
+}
+
+[data-bs-theme='light'] .td-box--light {
+  color: $pola-slate;
+
+  .pola-hero__title {
+    color: $pola-slate;
+  }
+
+  .pola-hero__subtitle {
+    color: $pola-muted;
+  }
+}

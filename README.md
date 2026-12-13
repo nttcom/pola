@@ -24,33 +24,33 @@ and a PCEP Library in Go.
 
 ## Interoperability
 
-### SR-MPLS
+Pola PCE has been tested with the following PCCs:
 
-* IOS-XR
-* Junos
-* FRRouting
+* SR-MPLS: Cisco IOS-XR, Juniper Junos, and FRRouting
+* SRv6 (full-SID): Juniper Junos
+* SRv6 (uSID): Cisco IOS-XR and Juniper Junos
 
-### SRv6 (full-SID)
+Huawei VRP was previously tested with SRv6 (uSID), but has not been tested with current releases.
+No Huawei VRP lab or test is currently included in this repository.
 
-* Junos
-
-### SRv6 (uSID)
-
-* IOS-XR
-* Junos
-* VRP
+See [Interoperability](https://nttcom.github.io/pola/docs/user/interoperability/) for tested versions and known issues.
 
 ## Installation & Use
 
-* [Getting Started](docs/sources/getting-started.md)
-* [Docker Image Usage](build/package/README.md)
+* [Documentation](https://nttcom.github.io/pola/) (built from `develop`)
+* [Installation](https://nttcom.github.io/pola/docs/user/installation/) (binaries, `go install`, Docker image)
+* [Quick Start](https://nttcom.github.io/pola/docs/user/quick-start/)
+* [`pola` reference](https://nttcom.github.io/pola/docs/reference/pola/)
+* [`polad` reference](https://nttcom.github.io/pola/docs/reference/polad/) and [configuration](https://nttcom.github.io/pola/docs/reference/polad/configuration/)
 * Examples (powered by [Containerlab](https://containerlab.dev/))
   * [Containerlab Conventions](examples/containerlab)
-  * [SR-MPLS Explicit Path](examples/containerlab/sr-mpls-explicit-path)
-  * [SR-MPLS L3VPN](examples/containerlab/sr-mpls-explicit-path-l3vpn)
-  * [SRv6 Explicit Path L3VPN](examples/containerlab/srv6-explicit-path-l3vpn)
-  * [SRv6 uSID Dynamic Path](examples/containerlab/srv6-usid-dynamic-path)
-  * [SRv6 uSID Loose Source Routing SFC](examples/containerlab/srv6-usid-dynamic-path-loose-source-routing-sfc)
+  * [Explicit Path (SR-MPLS)](examples/containerlab/explicit-path-sr-mpls)
+  * [Explicit Path with L3VPN (SR-MPLS)](examples/containerlab/explicit-path-sr-mpls-l3vpn)
+  * [Explicit Path with L3VPN (SRv6)](examples/containerlab/explicit-path-srv6-l3vpn)
+  * [Dynamic Path (SRv6 uSID)](examples/containerlab/dynamic-path-srv6-usid)
+  * [Dynamic Path with Loose Source Routing SFC (SRv6 uSID)](examples/containerlab/dynamic-path-srv6-usid-sfc)
+  * [Flexible Algorithm (SR-MPLS)](examples/containerlab/flex-algo-sr-mpls)
+  * [Flexible Algorithm (SRv6 uSID)](examples/containerlab/flex-algo-srv6-usid)
 * [Go gRPC API Examples](examples/grpc/go) (for building your own controller)
 
 ## Contributing

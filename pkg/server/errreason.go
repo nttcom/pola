@@ -38,6 +38,12 @@ const (
 	ReasonPCEPRequestFailed = "PCEP_REQUEST_FAILED"
 	// ReasonPathComputationFailed indicates path computation failed.
 	ReasonPathComputationFailed = "PATH_COMPUTATION_FAILED"
+	// ReasonFlexAlgoDefinitionNotFound indicates no Flex-Algo definition for the requested algorithm.
+	ReasonFlexAlgoDefinitionNotFound = "FLEX_ALGO_DEFINITION_NOT_FOUND"
+	// ReasonFlexAlgoUnsupported indicates the Flex-Algo definition uses unsupported parameters.
+	ReasonFlexAlgoUnsupported = "FLEX_ALGO_UNSUPPORTED"
+	// ReasonFlexAlgoNotParticipating indicates an endpoint does not participate in the algorithm.
+	ReasonFlexAlgoNotParticipating = "FLEX_ALGO_NOT_PARTICIPATING"
 )
 
 func newStatus(code codes.Code, reason, format string, a ...any) error {

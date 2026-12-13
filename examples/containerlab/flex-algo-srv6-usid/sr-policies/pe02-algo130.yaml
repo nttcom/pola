@@ -1,0 +1,11 @@
+asn: 65000
+srPolicy:
+  pcepSessionAddr: "fd00::2"
+  headendRouterID: "0000.0004.0002"
+  endpointRouterID: "0000.0004.0001"
+  name: "pe02-algo130"
+  color: 130
+  candidatePath:
+    dynamic:
+      dataPlane: srv6
+      algorithm: 130

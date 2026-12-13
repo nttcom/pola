@@ -4,7 +4,6 @@
 // see https://github.com/nttcom/pola/blob/main/LICENSE
 
 // Command sr-policy-delete deletes an SR Policy.
-// The policy is identified by PeerAddr, Color, Endpoint and PolicyName.
 package main
 
 import (
@@ -16,6 +15,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/proto"
 
 	pb "github.com/nttcom/pola/api/pola/v1"
 )
@@ -48,7 +48,7 @@ func main() {
 		SrPolicy: &pb.SRPolicy{
 			PeerAddr:   ssAddr.AsSlice(),
 			Endpoint:   endpoint.AsSlice(),
-			Color:      100,
+			Color:      proto.Uint32(100),
 			PolicyName: "sample-name",
 		},
 	})

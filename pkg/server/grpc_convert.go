@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
+	"slices"
 	"time"
 
 	pb "github.com/nttcom/pola/api/pola/v1"
@@ -55,6 +56,14 @@ func toPBSessionState(state SessionState) pb.SessionState {
 	default:
 		return pb.SessionState_SESSION_STATE_UNSPECIFIED
 	}
+}
+
+func toPBTransportAuth(tcpMD5 bool) pb.TransportAuth {
+	if tcpMD5 {
+		return pb.TransportAuth_TRANSPORT_AUTH_TCP_MD5
+	}
+
+	return pb.TransportAuth_TRANSPORT_AUTH_NONE
 }
 
 func toPBInitiator(initiator SessionInitiator) pb.SessionInitiator {
@@ -181,9 +190,12 @@ func buildCapability(capability pcep.CapabilityInterface) *pb.Capability {
 		c.Detail = &pb.Capability_VendorInformation{VendorInformation: &pb.VendorInformationCapability{
 			EnterpriseNumber: uint32(tlv.EnterpriseNumber),
 		}}
-	case *pcep.UnknownTLV:
+	case *pcep.UnknownTLV, *pcep.SRPolicyCapability:
+		// SRPOLICY-CAPABILITY carries only a Flags field with no defined bits
+		// (RFC 9862 §5.1), so presence is all the API needs to report.
+		// Negotiation is handled internally by pcep.SRPolicyCapabilityExchanged.
 		c.Detail = &pb.Capability_Unknown{Unknown: &pb.UnknownCapability{
-			TlvType: uint32(tlv.Typ),
+			TlvType: uint32(tlv.Type()),
 		}}
 	}
 
@@ -230,6 +242,7 @@ func (s *APIServer) buildPBSession(pcepSession *Session, includeStats bool) *pb.
 		PeerCapabilities:  dedupCapabilities(s.logger, "received", snap.receivedPccCapabilities),
 		Initiator:         toPBInitiator(snap.initiator),
 		SyncState:         toPBSyncState(snap.syncState),
+		TransportAuth:     toPBTransportAuth(pcepSession.tcpMD5),
 	}
 
 	if snap.localOpen != nil {
@@ -310,6 +323,7 @@ func toPBCandidatePath(cp table.CandidatePath) *pb.CandidatePath {
 			DataPlane:      toPBDataPlane(cp.Dynamic.Plane.DataPlane),
 			UnderlayFamily: toPBAddressFamily(cp.Dynamic.Plane.Family),
 			Waypoints:      waypointsToPB(cp.Dynamic.Waypoints),
+			Algorithm:      uint32(cp.Dynamic.Plane.Algorithm),
 		}}
 	case cp.Explicit != nil:
 		pbCP.Path = &pb.CandidatePath_Explicit{Explicit: &pb.ExplicitPath{
@@ -413,6 +427,8 @@ func toPBMetricType(metricType table.MetricType) pb.MetricType {
 		return pb.MetricType_METRIC_TYPE_DELAY
 	case table.HopcountMetric:
 		return pb.MetricType_METRIC_TYPE_HOPCOUNT
+	case table.MinDelayMetric:
+		return pb.MetricType_METRIC_TYPE_MIN_DELAY
 	default:
 		return pb.MetricType_METRIC_TYPE_UNSPECIFIED
 	}
@@ -434,9 +450,14 @@ func toPBPolicyState(state table.PolicyState) pb.SRPolicyState {
 }
 
 func convertSegment(seg table.Segment) *pb.Segment {
-	pbSeg := &pb.Segment{Sid: seg.SidString()}
+	pbSeg := &pb.Segment{Sid: seg.SidString(), DataPlane: dataPlaneToPB(seg)}
 	switch v := seg.(type) {
 	case table.SegmentSRv6:
+		if v.SidAbsent {
+			pbSeg.Sid = ""
+			pbSeg.SidAbsent = true
+		}
+
 		if v.LocalAddr.IsValid() {
 			pbSeg.LocalAddr = v.LocalAddr.String()
 		}
@@ -460,7 +481,12 @@ func convertSegment(seg table.Segment) *pb.Segment {
 			pbSeg.RemoteAddr = v.RemoteAddr.String()
 		}
 
-		pbSeg.SidAbsent = v.SidAbsent
+		if v.SidAbsent {
+			// Legacy v1 clients parse SID before checking sid_absent.
+			pbSeg.Sid = "0"
+			pbSeg.SidAbsent = true
+		}
+
 		setPBIfaceIDs(pbSeg, v.LocalIfaceID, v.RemoteIfaceID)
 	}
 
@@ -483,16 +509,65 @@ func convertLsNode(lsNode *table.LsNode, lg *logger.Logger) *pb.LsNode {
 	}
 
 	return &pb.LsNode{
-		Asn:        lsNode.ASN,
-		RouterId:   lsNode.RouterID,
-		IsisAreaId: lsNode.IsisAreaID,
-		Hostname:   lsNode.Hostname,
-		SrgbBegin:  lsNode.SrgbBegin,
-		SrgbEnd:    lsNode.SrgbEnd,
-		Links:      convertLsLinks(lsNode.Links, lg),
-		Prefixes:   convertLsPrefixes(lsNode.Prefixes),
-		Srv6Sids:   convertLsSrv6SIDs(lsNode.SRv6SIDs),
+		Asn:          lsNode.ASN,
+		RouterId:     lsNode.RouterID,
+		IsisAreaId:   lsNode.IsisAreaID,
+		Hostname:     lsNode.Hostname,
+		SrgbBegin:    lsNode.SrgbBegin,
+		SrgbEnd:      lsNode.SrgbEnd,
+		Links:        convertLsLinks(lsNode.Links, lg),
+		Prefixes:     convertLsPrefixes(lsNode.Prefixes),
+		Srv6Sids:     convertLsSrv6SIDs(lsNode.SRv6SIDs),
+		SrAlgorithms: convertSRAlgorithms(lsNode.SRAlgorithms),
+		FlexAlgoDefs: convertFlexAlgoDefs(lsNode.FlexAlgoDefs),
 	}
+}
+
+func convertSRAlgorithms(algos []table.Algorithm) []uint32 {
+	if algos == nil {
+		return nil
+	}
+
+	result := make([]uint32, 0, len(algos))
+	for _, a := range algos {
+		result = append(result, uint32(a))
+	}
+
+	return result
+}
+
+// convertFlexAlgoDefs sorts by algorithm for deterministic output.
+func convertFlexAlgoDefs(defs map[table.Algorithm]*table.FlexAlgoDefinition) []*pb.LsFlexAlgoDef {
+	if len(defs) == 0 {
+		return nil
+	}
+
+	algos := make([]table.Algorithm, 0, len(defs))
+	for a := range defs {
+		algos = append(algos, a)
+	}
+
+	slices.Sort(algos)
+
+	result := make([]*pb.LsFlexAlgoDef, 0, len(algos))
+	for _, a := range algos {
+		d := defs[a]
+		result = append(result, &pb.LsFlexAlgoDef{
+			Algorithm:          uint32(d.Algorithm),
+			MetricType:         uint32(d.MetricType),
+			MetricTypeKnown:    d.MetricTypeKnown,
+			CalcType:           uint32(d.CalcType),
+			Priority:           uint32(d.Priority),
+			ExcludeAnyAffinity: d.ExcludeAny,
+			IncludeAnyAffinity: d.IncludeAny,
+			IncludeAllAffinity: d.IncludeAll,
+			DefinitionFlags:    d.Flags,
+			ExcludeSrlg:        d.ExcludeSRLG,
+			Unsupported:        d.Unsupported,
+		})
+	}
+
+	return result
 }
 
 func convertLsLinks(links []*table.LsLink, lg *logger.Logger) []*pb.LsLink {
@@ -513,11 +588,34 @@ func convertLsLinks(links []*table.LsLink, lg *logger.Logger) []*pb.LsLink {
 	return result
 }
 
+func convertASLA(a *table.ASLA) *pb.LsApplicationAttributes {
+	return &pb.LsApplicationAttributes{
+		StandardApplications:    a.Applications.Standard,
+		UserDefinedApplications: a.Applications.UserDefined,
+		Affinity:                a.Attributes.Affinity,
+		AffinityExtended:        a.Attributes.AffinityExtended,
+		Srlgs:                   a.Attributes.SRLGs,
+		TeMetric:                a.Attributes.TEMetric,
+		Delay:                   a.Attributes.Delay,
+		MinDelay:                a.Attributes.MinDelay,
+	}
+}
+
 func buildLsLink(link *table.LsLink) *pb.LsLink {
 	pbLink := &pb.LsLink{
-		Local:   buildLsLinkEndpoint(link.Local),
-		Remote:  buildLsLinkEndpoint(link.Remote),
-		Metrics: convertMetrics(link.Metrics),
+		Local:              buildLsLinkEndpoint(link.Local),
+		Remote:             buildLsLinkEndpoint(link.Remote),
+		Metrics:            convertMetrics(link.Metrics),
+		AdminGroup:         link.AdminGroup,
+		ExtendedAdminGroup: link.ExtendedAdminGroup,
+		Srlgs:              link.SRLGs,
+		AslaMalformed:      link.ASLAMalformed,
+	}
+
+	for _, a := range link.ASLA {
+		if a != nil {
+			pbLink.Asla = append(pbLink.Asla, convertASLA(a))
+		}
 	}
 
 	for _, adjSID := range link.AdjSids {
@@ -584,9 +682,13 @@ func convertLsPrefixes(prefixes []*table.LsPrefix) []*pb.LsPrefix {
 	for _, p := range prefixes {
 		if p != nil {
 			pbPrefix := &pb.LsPrefix{Prefix: p.Prefix.String()}
-			// Preserve Prefix-SID presence, including index 0.
-			if p.HasPrefixSID() {
-				pbPrefix.SidIndex = new(p.SidIndex)
+
+			for _, s := range p.SIDs {
+				pbPrefix.Sids = append(pbPrefix.Sids, &pb.LsPrefixSID{
+					Algorithm: uint32(s.Algorithm),
+					Index:     s.Index,
+					Flags:     s.Flags,
+				})
 			}
 
 			result = append(result, pbPrefix)

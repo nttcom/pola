@@ -40,6 +40,7 @@ func newSyncTestReport(t *testing.T, plspID uint32) *pcep.StateReport {
 
 	sr := newTestStateReport(t, plspID, 0)
 	sr.LSPObject.SrcAddr = syncTestSrc
+	matchAssociationSourceToSender(sr)
 	sr.LSPObject.DstAddr = syncTestDst
 
 	return sr
@@ -93,6 +94,16 @@ func startSyncLoop(t *testing.T, s *Server) chan []table.TEDElem {
 	})
 
 	return ch
+}
+
+// reportMu ensures all pending report handling and recomputation has completed.
+func syncReportMu(t *testing.T, ss *Session) {
+	t.Helper()
+
+	ss.reportMu.Lock()
+	defer ss.reportMu.Unlock()
+
+	assert.Zero(t, pendingCount(ss), "pending reports remain after TED synchronization")
 }
 
 func requireSegments(t *testing.T, ss *Session, plspID uint32, want []table.Segment) {
@@ -155,6 +166,7 @@ func TestTEDInitialSync_SessionBeforeSync(t *testing.T) {
 	ch <- newSyncTestElems()
 
 	require.NoError(t, readPCEPWithTimeout(t, client), "expected a PCUpd once the TED is synchronized")
+	syncReportMu(t, ss)
 	requireSegments(t, ss, 1, computedSegments)
 	assert.Zero(t, pendingCount(ss))
 }
@@ -231,6 +243,7 @@ func TestTEDInitialSync_RecomputesLatestReportPerLSP(t *testing.T) {
 
 	require.NoError(t, readPCEPWithTimeout(t, client))
 	require.NoError(t, readPCEPWithTimeout(t, client))
+	syncReportMu(t, ss)
 	requireNoPCEPMessage(t, client)
 	requireSegments(t, ss, 1, computedSegments)
 	requireSegments(t, ss, 2, computedSegments)
@@ -333,8 +346,13 @@ func TestTEDInitialSync_ConcurrentReportAndSync(t *testing.T) {
 
 		require.NoError(t, readPCEPWithTimeout(t, client), "the report must be computed whichever side won the race")
 		require.Eventually(t, func() bool {
-			p, ok := ss.SearchSRPolicy(1)
-			return ok && len(p.SegmentList) == len(computedSegments)
+			for _, p := range ss.SRPolicies() {
+				if p.PlspID == 1 {
+					return len(p.SegmentList) == len(computedSegments)
+				}
+			}
+
+			return false
 		}, 2*time.Second, time.Millisecond)
 	}
 }

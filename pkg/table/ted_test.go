@@ -8,6 +8,7 @@ package table_test
 import (
 	"bytes"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -37,7 +38,7 @@ func TestLsNodeNodeSegment(t *testing.T) {
 				RouterID:  testRouterID1,
 				SrgbBegin: 16000,
 				Prefixes: []*table.LsPrefix{
-					{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SidIndex: 0, HasSidIndex: true},
+					{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{{Index: 0}}},
 				},
 			},
 			plane: planeIPv4SRMPLS,
@@ -49,7 +50,7 @@ func TestLsNodeNodeSegment(t *testing.T) {
 				RouterID:  testRouterID1,
 				SrgbBegin: 16000,
 				Prefixes: []*table.LsPrefix{
-					{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SidIndex: 0, HasSidIndex: true},
+					{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{{Index: 0}}},
 				},
 				SRv6SIDs: []*table.LsSrv6SID{
 					{Sids: []string{testSRv6SID1}},
@@ -89,8 +90,8 @@ func TestLsNodeNodeSegment_DualStackIsPlaneDeterministic(t *testing.T) {
 		RouterID:  testRouterID1,
 		SrgbBegin: 16000,
 		Prefixes: []*table.LsPrefix{
-			{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SidIndex: 10, HasSidIndex: true},
-			{Prefix: netip.MustParsePrefix("2001:db8::1/128"), SidIndex: 20, HasSidIndex: true},
+			{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{{Index: 10}}},
+			{Prefix: netip.MustParsePrefix("2001:db8::1/128"), SIDs: []table.PrefixSID{{Index: 20}}},
 		},
 		SRv6SIDs: []*table.LsSrv6SID{
 			{Sids: []string{testSRv6SID1}},
@@ -177,7 +178,7 @@ func TestLsNodeNodeSegment_Errors(t *testing.T) {
 			name: "Prefix-SID index without an SRGB",
 			node: &table.LsNode{
 				RouterID: testRouterID1,
-				Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SidIndex: 10, HasSidIndex: true}},
+				Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{{Index: 10}}}},
 			},
 			plane: planeIPv4SRMPLS,
 		},
@@ -219,7 +220,7 @@ func TestNodeSegment_PrefixSIDOutsideSRGB(t *testing.T) {
 			node: &table.LsNode{
 				RouterID:  testRouterID1,
 				SrgbBegin: 0xFFFFF,
-				Prefixes:  []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SidIndex: 10, HasSidIndex: true}},
+				Prefixes:  []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{{Index: 10}}}},
 			},
 		},
 		{
@@ -228,7 +229,7 @@ func TestNodeSegment_PrefixSIDOutsideSRGB(t *testing.T) {
 				RouterID:  testRouterID1,
 				SrgbBegin: 16000,
 				SrgbEnd:   16010,
-				Prefixes:  []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SidIndex: 100, HasSidIndex: true}},
+				Prefixes:  []*table.LsPrefix{{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{{Index: 100}}}},
 			},
 		},
 	}
@@ -406,7 +407,7 @@ func TestLsNodeDefaultPlane(t *testing.T) {
 			RouterID:  testRouterID1,
 			SrgbBegin: 16000,
 			Prefixes: []*table.LsPrefix{
-				{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SidIndex: 0, HasSidIndex: true},
+				{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{{Index: 0}}},
 			},
 			SRv6SIDs: []*table.LsSrv6SID{{Sids: []string{testSRv6SID1}}},
 		}
@@ -423,7 +424,7 @@ func TestLsNodeResolvePlane(t *testing.T) {
 		RouterID:  testRouterID1,
 		SrgbBegin: 16000,
 		Prefixes: []*table.LsPrefix{
-			{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SidIndex: 0, HasSidIndex: true},
+			{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{{Index: 0}}},
 		},
 		SRv6SIDs: []*table.LsSrv6SID{{Sids: []string{testSRv6SID1}}},
 	}
@@ -447,7 +448,7 @@ func TestLsNodeResolvePlane(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := node.ResolvePlane(tt.family, tt.dataPlane)
+			got, err := node.ResolvePlane(tt.family, tt.dataPlane, table.AlgorithmSPF)
 			if tt.wantErr != "" {
 				assert.ErrorContains(t, err, tt.wantErr)
 				return
@@ -759,6 +760,7 @@ func TestMetricTypeIsValid(t *testing.T) {
 		{"TE", table.TEMetric, true},
 		{"delay", table.DelayMetric, true},
 		{"hopcount", table.HopcountMetric, true},
+		{"min-delay", table.MinDelayMetric, true},
 		{"above the defined range", table.MetricType(99), false},
 		{"negative", table.MetricType(-1), false},
 	}
@@ -783,6 +785,7 @@ func TestMetricTypeString(t *testing.T) {
 		{"TE", table.TEMetric, "METRIC_TYPE_TE"},
 		{"delay", table.DelayMetric, "METRIC_TYPE_DELAY"},
 		{"hopcount", table.HopcountMetric, "METRIC_TYPE_HOPCOUNT"},
+		{"min-delay", table.MinDelayMetric, "METRIC_TYPE_MIN_DELAY"},
 		{"unknown value", table.MetricType(99), "METRIC_TYPE_UNSPECIFIED"},
 	}
 	for _, tt := range tests {
@@ -806,6 +809,7 @@ func TestMetricTypeDisplayString(t *testing.T) {
 		{"TE", table.TEMetric, "te"},
 		{"delay", table.DelayMetric, "delay"},
 		{"hopcount", table.HopcountMetric, "hopcount"},
+		{"min-delay", table.MinDelayMetric, "min-delay"},
 		{"unknown value", table.MetricType(99), ""},
 	}
 	for _, tt := range tests {
@@ -1024,6 +1028,29 @@ func TestLsTEDPrint(t *testing.T) {
 		assert.Contains(t, buf.String(), "SID Structure: (not advertised)")
 	})
 
+	t.Run("Flex-Algo Definitions are printed sorted by algorithm", func(t *testing.T) {
+		t.Parallel()
+
+		ted := &table.LsTED{Nodes: map[string]*table.LsNode{
+			"R1": {
+				RouterID:     "R1",
+				SRAlgorithms: []table.Algorithm{0, 129, 128},
+				FlexAlgoDefs: map[table.Algorithm]*table.FlexAlgoDefinition{
+					129: {Algorithm: 129, MetricType: 1, CalcType: 0, Priority: 50},
+					128: {Algorithm: 128, MetricType: 0, CalcType: 0, Priority: 100},
+				},
+			},
+		}}
+
+		var buf bytes.Buffer
+		require.NoError(t, ted.Print(&buf))
+		out := buf.String()
+		assert.Contains(t, out, "Flex-Algo Definitions:")
+		assert.Less(t,
+			strings.Index(out, "Algorithm 128"), strings.Index(out, "Algorithm 129"),
+			"algorithm 128 must be printed before 129")
+	})
+
 	t.Run("print returns error when writer fails", func(t *testing.T) {
 		t.Parallel()
 
@@ -1095,4 +1122,366 @@ func TestSIDStructure_CloneAndEqual(t *testing.T) {
 	assert.False(t, (*table.SIDStructure)(nil).Equal(st))
 	assert.True(t, (*table.SIDStructure)(nil).Equal(nil))
 	assert.False(t, st.Equal(&table.SIDStructure{LocalBlock: 1}))
+}
+
+func TestLsNodeParticipatesIn(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		node  *table.LsNode
+		plane table.Plane
+		want  bool
+	}{
+		{
+			name:  "algorithm 0 never requires advertisement",
+			node:  &table.LsNode{},
+			plane: table.Plane{Family: table.AFIPv4, DataPlane: table.DPSRMPLS, Algorithm: table.AlgorithmSPF},
+			want:  true,
+		},
+		{
+			name:  "SR-MPLS Flex-Algo participation via SR-Algorithm TLV",
+			node:  &table.LsNode{SRAlgorithms: []table.Algorithm{0, 128}},
+			plane: table.Plane{Family: table.AFIPv4, DataPlane: table.DPSRMPLS, Algorithm: 128},
+			want:  true,
+		},
+		{
+			name:  "SR-MPLS non-participation",
+			node:  &table.LsNode{SRAlgorithms: []table.Algorithm{0}},
+			plane: table.Plane{Family: table.AFIPv4, DataPlane: table.DPSRMPLS, Algorithm: 128},
+			want:  false,
+		},
+		{
+			name: "SRv6 participation is signalled by the SR-Algorithm TLV",
+			node: &table.LsNode{
+				SRAlgorithms: []table.Algorithm{0, 128},
+				SRv6SIDs:     []*table.LsSrv6SID{{EndpointBehavior: table.EndpointBehavior{Algorithm: 128}}},
+			},
+			plane: table.Plane{Family: table.AFIPv6, DataPlane: table.DPSRv6, Algorithm: 128},
+			want:  true,
+		},
+		{
+			name: "SRv6 SID for the algorithm without the SR-Algorithm TLV is not participation",
+			node: &table.LsNode{
+				SRAlgorithms: []table.Algorithm{0},
+				SRv6SIDs:     []*table.LsSrv6SID{{EndpointBehavior: table.EndpointBehavior{Algorithm: 128}}},
+			},
+			plane: table.Plane{Family: table.AFIPv6, DataPlane: table.DPSRv6, Algorithm: 128},
+			want:  false,
+		},
+		{
+			name: "SR-MPLS Prefix-SID for the algorithm without the SR-Algorithm TLV is not participation",
+			node: &table.LsNode{
+				SRAlgorithms: []table.Algorithm{0},
+				Prefixes:     []*table.LsPrefix{{SIDs: []table.PrefixSID{{Algorithm: 128, Index: 1}}}},
+			},
+			plane: table.Plane{Family: table.AFIPv4, DataPlane: table.DPSRMPLS, Algorithm: 128},
+			want:  false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, tt.node.ParticipatesIn(tt.plane))
+		})
+	}
+}
+
+func TestNodeSegment_Algorithm(t *testing.T) {
+	t.Parallel()
+
+	t.Run("SR-MPLS resolves the Prefix-SID advertised for the requested algorithm", func(t *testing.T) {
+		t.Parallel()
+
+		node := &table.LsNode{
+			RouterID:  testRouterID1,
+			SrgbBegin: 16000,
+			Prefixes: []*table.LsPrefix{
+				{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{
+					{Algorithm: table.AlgorithmSPF, Index: 1},
+					{Algorithm: 128, Index: 7},
+				}},
+			},
+		}
+
+		seg, err := node.NodeSegment(table.Plane{Family: table.AFIPv4, DataPlane: table.DPSRMPLS, Algorithm: 128})
+		require.NoError(t, err)
+		assert.Equal(t, table.NewSegmentSRMPLS(16007), seg)
+	})
+
+	t.Run("SR-MPLS returns an error when the node has no Prefix-SID for the algorithm", func(t *testing.T) {
+		t.Parallel()
+
+		node := &table.LsNode{
+			RouterID:  testRouterID1,
+			SrgbBegin: 16000,
+			Prefixes: []*table.LsPrefix{
+				{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{{Algorithm: table.AlgorithmSPF, Index: 1}}},
+			},
+		}
+
+		_, err := node.NodeSegment(table.Plane{Family: table.AFIPv4, DataPlane: table.DPSRMPLS, Algorithm: 128})
+		assert.ErrorContains(t, err, "for algorithm 128")
+	})
+
+	t.Run("SRv6 resolves the SID advertised for the requested algorithm", func(t *testing.T) {
+		t.Parallel()
+
+		node := &table.LsNode{
+			RouterID: testRouterID1,
+			SRv6SIDs: []*table.LsSrv6SID{
+				{Sids: []string{testSRv6SID1}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND, Algorithm: 0}},
+				{Sids: []string{testSRv6SID2}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND, Algorithm: 128}},
+			},
+		}
+
+		seg, err := node.NodeSegment(table.Plane{Family: table.AFIPv6, DataPlane: table.DPSRv6, Algorithm: 128})
+		require.NoError(t, err)
+
+		srv6Seg, ok := seg.(table.SegmentSRv6)
+		require.True(t, ok)
+		assert.Equal(t, testSRv6SID2, srv6Seg.Sid.String())
+	})
+
+	t.Run("SRv6 returns an error when the node has no SID for the algorithm", func(t *testing.T) {
+		t.Parallel()
+
+		node := &table.LsNode{
+			RouterID: testRouterID1,
+			SRv6SIDs: []*table.LsSrv6SID{
+				{Sids: []string{testSRv6SID1}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND, Algorithm: 0}},
+			},
+		}
+
+		_, err := node.NodeSegment(table.Plane{Family: table.AFIPv6, DataPlane: table.DPSRv6, Algorithm: 128})
+		assert.ErrorContains(t, err, "for algorithm 128")
+	})
+}
+
+func TestLsTED_FlexAlgoDefinition(t *testing.T) {
+	t.Parallel()
+
+	t.Run("nil TED returns not found", func(t *testing.T) {
+		t.Parallel()
+
+		var ted *table.LsTED
+
+		_, ok := ted.FlexAlgoDefinition(128)
+		assert.False(t, ok)
+	})
+
+	t.Run("non-Flex-Algo value is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		ted := &table.LsTED{Nodes: map[string]*table.LsNode{}}
+		_, ok := ted.FlexAlgoDefinition(0)
+		assert.False(t, ok)
+	})
+
+	t.Run("no node advertises the algorithm", func(t *testing.T) {
+		t.Parallel()
+
+		ted := &table.LsTED{Nodes: map[string]*table.LsNode{
+			"A": {RouterID: "A"},
+		}}
+		_, ok := ted.FlexAlgoDefinition(128)
+		assert.False(t, ok)
+	})
+
+	t.Run("a FAD advertised only by a non-participating node is elected", func(t *testing.T) {
+		t.Parallel()
+
+		ted := &table.LsTED{Nodes: map[string]*table.LsNode{
+			"A": {
+				RouterID:     "A",
+				FlexAlgoDefs: map[table.Algorithm]*table.FlexAlgoDefinition{128: {Algorithm: 128, Priority: 100}},
+			},
+		}}
+		got, ok := ted.FlexAlgoDefinition(128)
+		require.True(t, ok, "RFC 9350 §5.3: election ignores whether the advertiser participates")
+		assert.Equal(t, uint8(100), got.Priority)
+	})
+
+	t.Run("the highest-priority FAD wins even from a non-participating node", func(t *testing.T) {
+		t.Parallel()
+
+		ted := &table.LsTED{Nodes: map[string]*table.LsNode{
+			"A": {
+				RouterID:     "A",
+				SRAlgorithms: []table.Algorithm{128},
+				FlexAlgoDefs: map[table.Algorithm]*table.FlexAlgoDefinition{128: {Algorithm: 128, Priority: 100, MetricType: 0}},
+			},
+			"B": {
+				RouterID:     "B",
+				FlexAlgoDefs: map[table.Algorithm]*table.FlexAlgoDefinition{128: {Algorithm: 128, Priority: 200, MetricType: 1}},
+			},
+		}}
+		got, ok := ted.FlexAlgoDefinition(128)
+		require.True(t, ok)
+		assert.Equal(t, uint8(1), got.MetricType)
+	})
+
+	t.Run("a participating node without a FAD entry for the algorithm is ignored", func(t *testing.T) {
+		t.Parallel()
+
+		ted := &table.LsTED{Nodes: map[string]*table.LsNode{
+			"A": {
+				RouterID:     "A",
+				SRAlgorithms: []table.Algorithm{128},
+			},
+		}}
+		_, ok := ted.FlexAlgoDefinition(128)
+		assert.False(t, ok)
+	})
+
+	t.Run("highest priority wins", func(t *testing.T) {
+		t.Parallel()
+
+		ted := &table.LsTED{Nodes: map[string]*table.LsNode{
+			"A": {
+				RouterID:     "A",
+				SRAlgorithms: []table.Algorithm{128},
+				FlexAlgoDefs: map[table.Algorithm]*table.FlexAlgoDefinition{128: {Algorithm: 128, Priority: 100}},
+			},
+			"B": {
+				RouterID:     "B",
+				SRAlgorithms: []table.Algorithm{128},
+				FlexAlgoDefs: map[table.Algorithm]*table.FlexAlgoDefinition{128: {Algorithm: 128, Priority: 200}},
+			},
+		}}
+
+		got, ok := ted.FlexAlgoDefinition(128)
+		require.True(t, ok)
+		assert.Equal(t, uint8(200), got.Priority)
+	})
+
+	t.Run("an unsupported winning FAD is elected, not bypassed by a lower-priority one", func(t *testing.T) {
+		t.Parallel()
+
+		ted := &table.LsTED{Nodes: map[string]*table.LsNode{
+			"A": {RouterID: "A", FlexAlgoDefs: map[table.Algorithm]*table.FlexAlgoDefinition{
+				128: {Algorithm: 128, Priority: 200, MetricTypeKnown: true, Unsupported: []string{"unknown FAD sub-TLV 1999"}},
+			}},
+			"B": {RouterID: "B", FlexAlgoDefs: map[table.Algorithm]*table.FlexAlgoDefinition{
+				128: {Algorithm: 128, Priority: 100, MetricTypeKnown: true},
+			}},
+		}}
+
+		got, ok := ted.FlexAlgoDefinition(128)
+		require.True(t, ok)
+		assert.Equal(t, uint8(200), got.Priority)
+
+		_, err := got.ResolveMetricType()
+		require.Error(t, err)
+	})
+
+	t.Run("a tied priority is broken by the highest router ID", func(t *testing.T) {
+		t.Parallel()
+
+		ted := &table.LsTED{Nodes: map[string]*table.LsNode{
+			"0000.0000.0001": {
+				RouterID:     "0000.0000.0001",
+				SRAlgorithms: []table.Algorithm{128},
+				FlexAlgoDefs: map[table.Algorithm]*table.FlexAlgoDefinition{128: {Algorithm: 128, Priority: 100, MetricType: 0}},
+			},
+			"0000.0000.0002": {
+				RouterID:     "0000.0000.0002",
+				SRAlgorithms: []table.Algorithm{128},
+				FlexAlgoDefs: map[table.Algorithm]*table.FlexAlgoDefinition{128: {Algorithm: 128, Priority: 100, MetricType: 1}},
+			},
+		}}
+
+		got, ok := ted.FlexAlgoDefinition(128)
+		require.True(t, ok)
+		assert.Equal(t, uint8(1), got.MetricType, "the higher router ID (...0002) must win the tie")
+	})
+
+	t.Run("OSPF router IDs tie-break numerically, not lexically", func(t *testing.T) {
+		t.Parallel()
+
+		ted := &table.LsTED{Nodes: map[string]*table.LsNode{
+			"9.0.0.1":  {RouterID: "9.0.0.1", FlexAlgoDefs: map[table.Algorithm]*table.FlexAlgoDefinition{128: {Algorithm: 128, Priority: 100, MetricType: 0}}},
+			"10.0.0.1": {RouterID: "10.0.0.1", FlexAlgoDefs: map[table.Algorithm]*table.FlexAlgoDefinition{128: {Algorithm: 128, Priority: 100, MetricType: 1}}},
+		}}
+
+		got, ok := ted.FlexAlgoDefinition(128)
+		require.True(t, ok)
+		assert.Equal(t, uint8(1), got.MetricType, "10.0.0.1 is numerically higher than 9.0.0.1")
+	})
+
+	t.Run("mixed router ID formats elect deterministically", func(t *testing.T) {
+		t.Parallel()
+
+		ted := &table.LsTED{Nodes: map[string]*table.LsNode{
+			"0000.0000.00ff": {RouterID: "0000.0000.00ff", FlexAlgoDefs: map[table.Algorithm]*table.FlexAlgoDefinition{128: {Algorithm: 128, Priority: 100, MetricType: 0}}},
+			"0000.0000.0100": {RouterID: "0000.0000.0100", FlexAlgoDefs: map[table.Algorithm]*table.FlexAlgoDefinition{128: {Algorithm: 128, Priority: 100, MetricType: 1}}},
+			"zzz":            {RouterID: "zzz", FlexAlgoDefs: map[table.Algorithm]*table.FlexAlgoDefinition{128: {Algorithm: 128, Priority: 100, MetricType: 2}}},
+		}}
+
+		for range 20 {
+			got, ok := ted.FlexAlgoDefinition(128)
+			require.True(t, ok)
+			assert.Equal(t, uint8(1), got.MetricType, "IS-IS IDs compare by value and rank above unrecognised IDs")
+		}
+	})
+}
+
+func TestLsTEDPrint_ASLA(t *testing.T) {
+	t.Parallel()
+
+	te := uint32(0)
+	ted := &table.LsTED{Nodes: map[string]*table.LsNode{
+		"R1": {
+			RouterID: "R1",
+			Links: []*table.LsLink{{
+				Remote:        table.LinkEndpoint{Node: &table.LsNode{RouterID: "R2"}},
+				ASLAMalformed: true,
+				ASLA: []*table.ASLA{nil, {
+					Applications: table.ApplicationMask{Standard: []byte{0x10, 0, 0, 0}},
+					Attributes:   table.LinkAttributes{Affinity: table.Affinity{4}, SRLGs: []uint32{9}, TEMetric: &te},
+				}},
+			}},
+		},
+	}}
+
+	var buf bytes.Buffer
+	require.NoError(t, ted.Print(&buf))
+	assert.Contains(t, buf.String(), "ASLA: malformed")
+	assert.Contains(t, buf.String(), "ASLA: SABM: 10000000, UDABM: ")
+	assert.Contains(t, buf.String(), "Affinity: [4], SRLGs: [9]")
+	assert.Contains(t, buf.String(), "TE: 0, Delay: None, MinDelay: None")
+}
+
+func TestLsTED_FlexAlgoDefinition_NilNodeAndRouterIDFormats(t *testing.T) {
+	t.Parallel()
+
+	fad := func() map[table.Algorithm]*table.FlexAlgoDefinition {
+		return map[table.Algorithm]*table.FlexAlgoDefinition{128: {Algorithm: 128, Priority: 100}}
+	}
+
+	t.Run("nil node is skipped", func(t *testing.T) {
+		t.Parallel()
+
+		ted := &table.LsTED{Nodes: map[string]*table.LsNode{
+			"nil-node": nil,
+			"10.0.0.1": {RouterID: "10.0.0.1", FlexAlgoDefs: fad()},
+		}}
+
+		d, ok := ted.FlexAlgoDefinition(128)
+		require.True(t, ok)
+		assert.Same(t, ted.Nodes["10.0.0.1"].FlexAlgoDefs[128], d)
+	})
+
+	t.Run("unrecognised router ID loses the tie to an IPv4 router ID", func(t *testing.T) {
+		t.Parallel()
+
+		ted := &table.LsTED{Nodes: map[string]*table.LsNode{
+			"1.2.3":    {RouterID: "1.2.3", FlexAlgoDefs: fad()},
+			"10.0.0.1": {RouterID: "10.0.0.1", FlexAlgoDefs: fad()},
+		}}
+
+		d, ok := ted.FlexAlgoDefinition(128)
+		require.True(t, ok)
+		assert.Same(t, ted.Nodes["10.0.0.1"].FlexAlgoDefs[128], d)
+	})
 }

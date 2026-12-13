@@ -42,6 +42,17 @@ func TestNewSessionCmd_RunE(t *testing.T) {
 	})
 }
 
+func TestNewSessionCmd_RunE_InvalidArgs(t *testing.T) {
+	t.Parallel()
+
+	fake := &fakePCEServiceClient{}
+	cmd := newSessionCmd(&cli{client: fake})
+
+	err := cmd.RunE(cmd, []string{"not-an-address"})
+	require.ErrorContains(t, err, "invalid peer address")
+	assert.Nil(t, fake.sessionListReq, "no gRPC call may be made for invalid arguments")
+}
+
 func TestNewSessionCmd_PassesParsedArgs(t *testing.T) {
 	t.Parallel()
 
@@ -124,6 +135,7 @@ func sessionFixture() *pb.Session {
 			{Type: pb.CapabilityType_CAPABILITY_TYPE_SR, Detail: &pb.Capability_Sr{Sr: &pb.SrCapability{Msd: proto.Uint32(16)}}},
 		},
 		Initiator:             pb.SessionInitiator_SESSION_INITIATOR_REMOTE,
+		TransportAuth:         pb.TransportAuth_TRANSPORT_AUTH_TCP_MD5,
 		SyncState:             pb.LspDbSyncState_LSP_DB_SYNC_STATE_FINISHED,
 		CreatedAtUnixNano:     time.Date(2026, 8, 19, 9, 30, 0, 0, time.UTC).UnixNano(),
 		EstablishedAtUnixNano: time.Date(2026, 8, 19, 9, 30, 5, 0, time.UTC).UnixNano(),
@@ -156,6 +168,7 @@ func TestShowSession_Text(t *testing.T) {
 	assert.Contains(t, out, "Role:              active-stateful-pce")
 	assert.Contains(t, out, "Up Time:           00:12:22")
 	assert.Contains(t, out, "Session ID:        Local=1, Peer=7")
+	assert.Contains(t, out, "Transport:         tcp, auth=tcp-md5")
 	assert.Contains(t, out, "STATEFUL-PCE-CAPABILITY [RFC8231/8281]: Stateful, Update")
 	assert.Contains(t, out, "    Local only:\n      SR-PCE-CAPABILITY [RFC8664]: MSD=10\n")
 	assert.Contains(t, out, "    Peer only:\n      SR-PCE-CAPABILITY [RFC8664]: MSD=16\n")
