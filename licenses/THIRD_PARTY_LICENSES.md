@@ -1090,10 +1090,10 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-## golang.org/x/sys/unix v0.49.0
+## golang.org/x/sys/unix v0.51.0
 
 - License: BSD-3-Clause
-- Source: <https://cs.opensource.google/go/x/sys/+/v0.49.0:LICENSE>
+- Source: <https://cs.opensource.google/go/x/sys/+/v0.51.0:LICENSE>
 
 ```text
 Copyright 2009 The Go Authors.
@@ -1379,10 +1379,10 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-## google.golang.org/grpc v1.85.0
+## google.golang.org/grpc v1.85.1
 
 - License: Apache-2.0
-- Source: <https://github.com/grpc/grpc-go/blob/v1.85.0/LICENSE>
+- Source: <https://github.com/grpc/grpc-go/blob/v1.85.1/LICENSE>
 
 ```text
 
