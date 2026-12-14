@@ -166,18 +166,12 @@ func (p Plane) Validate() error {
 // FamilyOfAddr returns the address family of addr.
 // IPv4-mapped IPv6 addresses are normalized to AFIPv4.
 func FamilyOfAddr(addr netip.Addr) AddressFamily {
-	if !addr.IsValid() {
-		return AFUnspecified
-	}
-
-	addr = addr.Unmap()
-
 	switch {
-	case addr.Is4():
-		return AFIPv4
-	case addr.Is6():
-		return AFIPv6
-	default:
+	case !addr.IsValid():
 		return AFUnspecified
+	case addr.Unmap().Is4():
+		return AFIPv4
+	default:
+		return AFIPv6
 	}
 }

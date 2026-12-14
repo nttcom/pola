@@ -104,6 +104,21 @@ func TestSIDIndexHas_SRMPLS_SrgbBeginZero(t *testing.T) {
 	assert.False(t, idx.Has(table.NewSegmentSRMPLS(16003)), "expected SidIndex not to be registered when SrgbBegin is unavailable")
 }
 
+func TestSIDIndexHas_SRMPLS_NilPrefixIgnored(t *testing.T) {
+	t.Parallel()
+
+	node := &table.LsNode{
+		RouterID:  testRouterID1,
+		SrgbBegin: 16000,
+		Prefixes: []*table.LsPrefix{
+			nil,
+			{Prefix: netip.MustParsePrefix("10.0.0.1/32"), SIDs: []table.PrefixSID{{Index: 3}}},
+		},
+	}
+	idx := table.NewSIDIndex(newTestTED(node))
+	assert.True(t, idx.Has(table.NewSegmentSRMPLS(16003)), "a nil prefix must not hide the following Prefix-SIDs")
+}
+
 func TestSIDIndexHas_SRMPLS_PrefixSIDIndexZero(t *testing.T) {
 	t.Parallel()
 

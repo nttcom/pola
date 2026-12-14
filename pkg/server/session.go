@@ -1574,10 +1574,17 @@ func (ss *Session) handleSynchronization(sr *pcep.StateReport, message *pcep.PCR
 	ss.setSyncState(SyncStateOngoing)
 	ss.logger.Debug("Synchronize SR Policy information", logger.Any("Message", message))
 
+	if !isDelegatedSRPolicyWithoutPath(sr) {
+		ss.dropPendingRecompute(sr)
+		return ss.handleReportedSRPolicy(sr)
+	}
+
 	if err := ss.RegisterSRPolicy(sr); err != nil {
-		ss.logger.Error("Failed to register SR Policy during synchronization", logger.Error(err), logger.Uint32("plspID", sr.LSPObject.PlspID))
 		return err
 	}
+
+	// RFC 8231 §5.6 delays PCUpd until synchronization is complete.
+	ss.deferRecompute(sr)
 
 	return nil
 }
@@ -1585,6 +1592,7 @@ func (ss *Session) handleSynchronization(sr *pcep.StateReport, message *pcep.PCR
 func (ss *Session) handleFinishSynchronization() {
 	ss.logger.Debug("Finish PCRpt state synchronization")
 	ss.setSynced()
+	ss.recomputePendingLocked()
 }
 
 // IsSynced reports whether the session has finished PCRpt state synchronization.
@@ -1780,13 +1788,14 @@ func (snap sessionSnapshot) keepaliveInterval() uint8 {
 	return effectiveKeepalive(snap.localOpen.Keepalive, snap.localOpen.DeadTimer)
 }
 
-// readDeadline returns the deadline derived from the peer's DeadTimer.
-func (snap sessionSnapshot) readDeadline() time.Duration {
-	if snap.pccOpen == nil || snap.pccOpen.Keepalive == 0 || snap.pccOpen.DeadTimer == 0 {
+// deadTimer returns the peer's DeadTimer in seconds, or 0 when the peer
+// disabled it.
+func (snap sessionSnapshot) deadTimer() uint8 {
+	if snap.pccOpen == nil || snap.pccOpen.Keepalive == 0 {
 		return 0
 	}
 
-	return time.Duration(snap.pccOpen.DeadTimer) * time.Second
+	return snap.pccOpen.DeadTimer
 }
 
 // ReceivedCapabilities returns a snapshot of the capabilities advertised by the PCC.
@@ -1831,6 +1840,10 @@ func (ss *Session) currentTED() (ted *table.LsTED, ready bool) {
 }
 
 func (ss *Session) deferRecompute(sr *pcep.StateReport) {
+	if ss.isStalePolicyReport(sr) {
+		return
+	}
+
 	ss.pendingMu.Lock()
 	defer ss.pendingMu.Unlock()
 
@@ -1844,15 +1857,18 @@ func (ss *Session) deferRecompute(sr *pcep.StateReport) {
 	}
 }
 
+func (ss *Session) isStalePolicyReport(sr *pcep.StateReport) bool {
+	ss.srPoliciesMu.RLock()
+	defer ss.srPoliciesMu.RUnlock()
+
+	p, ok := ss.searchSRPolicyLocked(sr.LSPObject.PlspID)
+
+	return ok && p.LSPID > sr.LSPObject.LSPID
+}
+
 // dropPendingRecompute preserves pending work when sr is older than the registered policy.
 func (ss *Session) dropPendingRecompute(sr *pcep.StateReport) {
-	ss.srPoliciesMu.RLock()
-	p, ok := ss.searchSRPolicyLocked(sr.LSPObject.PlspID)
-	stale := ok && p.LSPID > sr.LSPObject.LSPID
-
-	ss.srPoliciesMu.RUnlock()
-
-	if stale {
+	if ss.isStalePolicyReport(sr) {
 		return
 	}
 
@@ -1884,7 +1900,12 @@ func (ss *Session) recomputePending() {
 	ss.reportMu.Lock()
 	defer ss.reportMu.Unlock()
 
-	if _, ready := ss.currentTED(); !ready {
+	ss.recomputePendingLocked()
+}
+
+// recomputePendingLocked requires reportMu to be held.
+func (ss *Session) recomputePendingLocked() {
+	if _, ready := ss.currentTED(); !ready || ss.SyncState() == SyncStateOngoing {
 		return
 	}
 
@@ -1896,10 +1917,10 @@ func (ss *Session) recomputePending() {
 			continue
 		}
 
-		ss.logger.Debug("Recompute SR Policy after TED synchronization", logger.Uint32("plspID", plspID))
+		ss.logger.Debug("Recompute deferred SR Policy", logger.Uint32("plspID", plspID))
 
 		if err := ss.handleSRPolicyWithPLSPID(sr); err != nil {
-			ss.logger.Warn("Failed to recompute SR Policy after TED synchronization",
+			ss.logger.Warn("Failed to recompute deferred SR Policy",
 				logger.Uint32("plspID", plspID), logger.Error(err))
 		}
 	}
@@ -1907,6 +1928,14 @@ func (ss *Session) recomputePending() {
 
 func (ss *Session) handleSRPolicyWithPLSPID(sr *pcep.StateReport) error {
 	ss.logger.Debug("Received SR Policy", logger.Uint32("plspID", sr.LSPObject.PlspID))
+
+	// PCUpd is only valid for delegated LSPs (RFC 8231 §5.7, §5.8.2).
+	if !sr.LSPObject.DFlag {
+		ss.logger.Debug("LSP not delegated, not recomputing", logger.Uint32("plspID", sr.LSPObject.PlspID))
+		ss.dropPendingRecompute(sr)
+
+		return ss.handleReportedSRPolicy(sr)
+	}
 
 	// Ignore early PCRpt recomputation to preserve the requested path.
 	// Match by symbolic name because the report has no SRP-ID.
@@ -2632,14 +2661,23 @@ func resolvePolicyState(oflag uint8) table.PolicyState {
 	}
 }
 
-// validateSegmentList checks if the Segment List exists and is non-empty.
+// isDelegatedSRPolicyWithoutPath identifies the empty ERO allowed by
+// RFC 8231 §6.1 for a delegated SR Policy with no path.
+func isDelegatedSRPolicyWithoutPath(sr *pcep.StateReport) bool {
+	assoc := srPolicyAssociation(sr)
+
+	return sr.LSPObject.DFlag && !sr.LSPObject.RFlag && sr.LSPObject.OFlag == 0 &&
+		sr.EroObject != nil && len(sr.EroObject.EroSubobjects) == 0 && assoc != nil && assoc.AssocType == pcep.AssocTypeSRPolicyAssociation
+}
+
+// validateSegmentList accepts an empty ERO on a delegated SR Policy awaiting a path.
 func validateSegmentList(sr *pcep.StateReport) ([]table.Segment, error) {
 	if sr.EroObject == nil {
 		return nil, fmt.Errorf("EroObject is nil for PlspID %d", sr.LSPObject.PlspID)
 	}
 
 	list := sr.EroObject.ToSegmentList()
-	if len(list) == 0 {
+	if len(list) == 0 && !isDelegatedSRPolicyWithoutPath(sr) {
 		return nil, fmt.Errorf("SegmentList is empty for PlspID %d", sr.LSPObject.PlspID)
 	}
 

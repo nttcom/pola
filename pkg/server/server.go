@@ -390,6 +390,7 @@ func (s *Server) acceptLoop(l net.Listener) error {
 func (s *Server) handleAccept(conn net.Conn) error {
 	peerAddr, err := parseRemoteAddr(conn)
 	if err != nil {
+		s.closeRejectedConn(conn, "unparsable remote address")
 		return err
 	}
 

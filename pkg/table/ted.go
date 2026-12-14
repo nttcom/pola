@@ -455,14 +455,11 @@ func (n *LsNode) NodeSegment(plane Plane) (Segment, error) {
 		return nil, fmt.Errorf("invalid plane: %w", err)
 	}
 
-	switch plane.DataPlane {
-	case DPSRMPLS:
-		return n.nodeSegmentSRMPLS(plane.Family, plane.Algorithm)
-	case DPSRv6:
+	if plane.DataPlane == DPSRv6 {
 		return n.nodeSegmentSRv6(plane.Algorithm)
-	default:
-		return nil, errors.New("data plane must be specified")
 	}
+
+	return n.nodeSegmentSRMPLS(plane.Family, plane.Algorithm)
 }
 
 func (n *LsNode) nodeSegmentSRMPLS(af AddressFamily, algo Algorithm) (Segment, error) {

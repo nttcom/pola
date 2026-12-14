@@ -776,6 +776,20 @@ func TestWithLooseSourceRouting(t *testing.T) {
 		assert.Contains(t, err.Error(), "CSPF failed between S3 and D3")
 	})
 
+	t.Run("an unreachable waypoint fails its section with the router pair", func(t *testing.T) {
+		t.Parallel()
+
+		s6, d6, w6 := srMPLSNode("S6", 0), srMPLSNode("D6", 1), srMPLSNode("W6", 2)
+		connect(s6, d6)
+		ted := buildTED(s6, d6, w6)
+
+		waypoints := []table.Waypoint{{RouterID: "W6"}}
+		got, err := cspf.Compute(ted, cspf.Request{Src: "S6", Dst: "D6", Waypoints: waypoints, Plane: scopeV4SRMPLS, Metric: table.IGPMetric})
+		assert.Nil(t, got)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "CSPF failed between S6 and W6")
+	})
+
 	t.Run("a waypoint absent from the TED node map is rejected before any section is computed", func(t *testing.T) {
 		t.Parallel()
 		// Intentionally leaves GHOST out of ted.Nodes while keeping it on the link.
