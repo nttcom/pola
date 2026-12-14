@@ -534,3 +534,36 @@ func TestDelegationRevokedAfterLSPSyncWhileTEDIsPending(t *testing.T) {
 	require.Eventually(t, func() bool { _, ready := s.tedState(); return ready }, time.Second, time.Millisecond)
 	requireNoPCEPMessage(t, client)
 }
+
+func newDelegatedReportWithoutPath(t *testing.T, plspID uint32) *pcep.StateReport {
+	t.Helper()
+
+	sr := newSyncTestReport(t, plspID)
+	sr.LSPObject.DFlag = true
+	sr.LSPObject.SFlag = true
+	sr.LSPObject.OFlag = 0
+	sr.EroObject.EroSubobjects = nil
+
+	return sr
+}
+
+func TestStaleDelegatedSRPolicyDuringSyncKeepsNewerPending(t *testing.T) {
+	t.Parallel()
+
+	s := newSyncTestServer()
+	ss, _ := newSyncTestSession(t, s)
+
+	newer := newDelegatedReportWithoutPath(t, 1)
+	newer.LSPObject.LSPID = 5
+	require.NoError(t, ss.handleStateReport(newer, pcep.NewPCRptMessage()))
+
+	stale := newDelegatedReportWithoutPath(t, 1)
+	stale.LSPObject.LSPID = 3
+	require.NoError(t, ss.handleStateReport(stale, pcep.NewPCRptMessage()))
+
+	ss.pendingMu.Lock()
+	kept := ss.pendingRecompute[1]
+	ss.pendingMu.Unlock()
+	require.NotNil(t, kept)
+	assert.Equal(t, uint16(5), kept.LSPObject.LSPID, "a stale report must not replace the newer pending report")
+}

@@ -1431,6 +1431,7 @@ func TestPathSetupTypeForSegments(t *testing.T) {
 	}{
 		"NoSegments":         {nil, 0, false},
 		"UnknownSegmentType": {[]table.Segment{fakeSegment{}}, 0, false},
+		"NilSegment":         {[]table.Segment{nil}, 0, false},
 		"SRMPLS":             {[]table.Segment{table.NewSegmentSRMPLS(16001)}, pcep.PathSetupTypeSRTE, true},
 		"SRv6":               {[]table.Segment{table.NewSegmentSRv6(table.SRv6SID(netip.MustParseAddr("fc00:0:1::")))}, pcep.PathSetupTypeSRv6TE, true},
 	}

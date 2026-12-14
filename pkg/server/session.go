@@ -1788,13 +1788,14 @@ func (snap sessionSnapshot) keepaliveInterval() uint8 {
 	return effectiveKeepalive(snap.localOpen.Keepalive, snap.localOpen.DeadTimer)
 }
 
-// readDeadline returns the deadline derived from the peer's DeadTimer.
-func (snap sessionSnapshot) readDeadline() time.Duration {
-	if snap.pccOpen == nil || snap.pccOpen.Keepalive == 0 || snap.pccOpen.DeadTimer == 0 {
+// deadTimer returns the peer's DeadTimer in seconds, or 0 when the peer
+// disabled it.
+func (snap sessionSnapshot) deadTimer() uint8 {
+	if snap.pccOpen == nil || snap.pccOpen.Keepalive == 0 {
 		return 0
 	}
 
-	return time.Duration(snap.pccOpen.DeadTimer) * time.Second
+	return snap.pccOpen.DeadTimer
 }
 
 // ReceivedCapabilities returns a snapshot of the capabilities advertised by the PCC.

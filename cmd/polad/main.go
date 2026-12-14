@@ -25,10 +25,7 @@ import (
 	"github.com/nttcom/pola/pkg/table"
 )
 
-const (
-	versionFlag    = "--version"
-	tedSourceGoBGP = "gobgp"
-)
+const versionFlag = "--version"
 
 type flags struct {
 	configFile string
@@ -100,10 +97,7 @@ func run(args []string, deps runDeps) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	tedElemsChan, err := newTEDElemsChan(ctx, &c, lg, deps.monitorBGP)
-	if err != nil {
-		return err
-	}
+	tedElemsChan := newTEDElemsChan(ctx, &c, lg, deps.monitorBGP)
 
 	o := &server.PCEOptions{
 		PCEPAddr:         c.Global.PCEP.Address,
@@ -167,7 +161,6 @@ func tedASN(c *config.Config) uint32 {
 }
 
 func openLogFile(c *config.Config) (*os.File, error) {
-	// Create the log directory if it does not exist.
 	if err := os.MkdirAll(c.Global.Log.Path, 0o750); err != nil {
 		return nil, fmt.Errorf("failed to create log directory: %w", err)
 	}
@@ -185,17 +178,9 @@ func openLogFile(c *config.Config) (*os.File, error) {
 	return fp, nil
 }
 
-func newTEDElemsChan(ctx context.Context, c *config.Config, lg *logger.Logger, monitorBGP monitorBGPLsEventsFunc) (chan []table.TEDElem, error) {
-	if c.Global.TED == nil || !c.Global.TED.Enable {
-		return nil, nil
-	}
-
-	if c.Global.TED.ASN == 0 {
-		return nil, errors.New("TED is enabled but Global.TED.ASN is missing or invalid")
-	}
-
-	if c.Global.TED.Source != tedSourceGoBGP {
-		return nil, fmt.Errorf("specified TED source %q is not defined", c.Global.TED.Source)
+func newTEDElemsChan(ctx context.Context, c *config.Config, lg *logger.Logger, monitorBGP monitorBGPLsEventsFunc) chan []table.TEDElem {
+	if !tedEnabled(c) {
+		return nil
 	}
 
 	tedElemsChan := make(chan []table.TEDElem)
@@ -208,5 +193,5 @@ func newTEDElemsChan(ctx context.Context, c *config.Config, lg *logger.Logger, m
 		lg,
 	)
 
-	return tedElemsChan, nil
+	return tedElemsChan
 }

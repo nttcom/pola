@@ -430,13 +430,7 @@ func (m *CloseMessage) DecodeFromBytes(messageBody []uint8) error {
 // Serialize encodes the CloseMessage into bytes.
 func (m *CloseMessage) Serialize() ([]uint8, error) {
 	byteCloseObject := m.CloseObject.Serialize()
-
-	closeMessageLength, err := messageLength(byteCloseObject)
-	if err != nil {
-		return nil, err
-	}
-
-	closeHeader := NewCommonHeader(MessageTypeClose, closeMessageLength)
+	closeHeader := NewCommonHeader(MessageTypeClose, CommonHeaderLength+m.CloseObject.Len())
 	byteCloseHeader := closeHeader.Serialize()
 	byteCloseMessage := AppendByteSlices(byteCloseHeader, byteCloseObject)
 

@@ -397,12 +397,7 @@ func (idx *SIDIndex) addSRv6(owner string, addrs []netip.Addr, st *SIDStructure)
 	}
 
 	for _, addr := range addrs {
-		p, err := addr.Prefix(locBits)
-		if err != nil {
-			continue
-		}
-
-		idx.mergeSRv6Locator(p, owner, structure)
+		idx.mergeSRv6Locator(netip.PrefixFrom(addr, locBits).Masked(), owner, structure)
 	}
 }
 

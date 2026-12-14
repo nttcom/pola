@@ -193,9 +193,8 @@ func TestNewTEDElemsChan(t *testing.T) {
 
 		c := &config.Config{Global: config.Global{}}
 
-		ch, err := newTEDElemsChan(context.Background(), c, logger.NewNop(), nil)
+		ch := newTEDElemsChan(context.Background(), c, logger.NewNop(), nil)
 
-		require.NoError(t, err)
 		require.Nil(t, ch)
 	})
 
@@ -204,31 +203,8 @@ func TestNewTEDElemsChan(t *testing.T) {
 
 		c := &config.Config{Global: config.Global{TED: &config.TED{Enable: false}}}
 
-		ch, err := newTEDElemsChan(context.Background(), c, logger.NewNop(), nil)
+		ch := newTEDElemsChan(context.Background(), c, logger.NewNop(), nil)
 
-		require.NoError(t, err)
-		require.Nil(t, ch)
-	})
-
-	t.Run("returns an error when ASN is missing", func(t *testing.T) {
-		t.Parallel()
-
-		c := &config.Config{Global: config.Global{TED: &config.TED{Enable: true, Source: tedSourceGoBGP}}}
-
-		ch, err := newTEDElemsChan(context.Background(), c, logger.NewNop(), nil)
-
-		require.ErrorContains(t, err, "Global.TED.ASN")
-		require.Nil(t, ch)
-	})
-
-	t.Run("returns an error when the source is not supported", func(t *testing.T) {
-		t.Parallel()
-
-		c := &config.Config{Global: config.Global{TED: &config.TED{Enable: true, ASN: 65000, Source: "unknown"}}}
-
-		ch, err := newTEDElemsChan(context.Background(), c, logger.NewNop(), nil)
-
-		require.ErrorContains(t, err, "not defined")
 		require.Nil(t, ch)
 	})
 
@@ -237,7 +213,7 @@ func TestNewTEDElemsChan(t *testing.T) {
 
 		c := &config.Config{
 			Global: config.Global{
-				TED: &config.TED{Enable: true, ASN: 65000, Source: tedSourceGoBGP},
+				TED: &config.TED{Enable: true, ASN: 65000, Source: "gobgp"},
 				GoBGP: config.GoBGP{
 					GRPCClient: config.GRPCClient{Address: testAddr, Port: "0"},
 				},
@@ -250,9 +226,8 @@ func TestNewTEDElemsChan(t *testing.T) {
 			close(called)
 		}
 
-		ch, err := newTEDElemsChan(context.Background(), c, logger.NewNop(), monitor)
+		ch := newTEDElemsChan(context.Background(), c, logger.NewNop(), monitor)
 
-		require.NoError(t, err)
 		require.NotNil(t, ch)
 		<-called
 	})
@@ -277,9 +252,7 @@ func TestTEDOmitted(t *testing.T) {
 	require.False(t, tedEnabled(c))
 	require.Zero(t, tedASN(c))
 
-	ch, err := newTEDElemsChan(context.Background(), c, nil, nil)
-	require.NoError(t, err)
-	require.Nil(t, ch)
+	require.Nil(t, newTEDElemsChan(context.Background(), c, nil, nil))
 }
 
 func TestRun(t *testing.T) {
