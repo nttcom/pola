@@ -1000,6 +1000,27 @@ func TestPathSetupTypeCapability_Serialize_SubTLVLengthBoundary(t *testing.T) {
 	})
 }
 
+func TestPathSetupTypeCapability_Serialize_PSTCountBoundary(t *testing.T) {
+	t.Parallel()
+
+	t.Run("AtLimit", func(t *testing.T) {
+		t.Parallel()
+
+		tlv := &pcep.PathSetupTypeCapability{PathSetupTypes: make([]pcep.Pst, pcep.MaxPathSetupTypes)}
+		raw, err := tlv.Serialize()
+		require.NoError(t, err)
+		assert.Equal(t, byte(pcep.MaxPathSetupTypes), raw[pcep.TLVValueOffset+pcep.PathSetupTypeCapabilityPSTCountOffset])
+	})
+
+	t.Run("ExceedsLimit", func(t *testing.T) {
+		t.Parallel()
+
+		tlv := &pcep.PathSetupTypeCapability{PathSetupTypes: make([]pcep.Pst, pcep.MaxPathSetupTypes+1)}
+		_, err := tlv.Serialize()
+		assert.ErrorContains(t, err, "PST count 256 exceeds 255")
+	})
+}
+
 func TestPathSetupTypeCapability_Serialize_SubTLVError(t *testing.T) {
 	t.Parallel()
 

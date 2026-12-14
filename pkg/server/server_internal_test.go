@@ -1024,6 +1024,35 @@ func TestServer_AcceptLoop_AcceptErrorPropagated(t *testing.T) {
 	assert.ErrorContains(t, err, "failed to accept TCP connection")
 }
 
+// connListener hands out conn on every Accept.
+type connListener struct {
+	conn net.Conn
+}
+
+func (l *connListener) Accept() (net.Conn, error) { return l.conn, nil }
+
+func (l *connListener) Close() error   { return nil }
+func (l *connListener) Addr() net.Addr { return &net.TCPAddr{} }
+
+func TestServer_AcceptLoop_UnparsableRemoteAddrClosesConn(t *testing.T) {
+	t.Parallel()
+
+	server, client := net.Pipe()
+
+	t.Cleanup(func() {
+		//nolint:errcheck // best-effort cleanup.
+		_ = client.Close()
+	})
+
+	s := &Server{logger: logger.NewNop()}
+
+	err := s.acceptLoop(&connListener{conn: server})
+	require.ErrorContains(t, err, "failed to parse remote address")
+
+	_, writeErr := server.Write([]byte{0})
+	assert.ErrorIs(t, writeErr, io.ErrClosedPipe, "the rejected connection must be closed")
+}
+
 func TestServer_AcceptLoop_ShutdownRacePropagatesListenerCloseError(t *testing.T) {
 	t.Parallel()
 

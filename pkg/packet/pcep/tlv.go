@@ -1458,8 +1458,8 @@ func (tlv *PathSetupTypeCapability) DecodeFromBytes(data []byte) error {
 
 // Serialize implements TLVInterface.
 func (tlv *PathSetupTypeCapability) Serialize() ([]byte, error) {
-	pstCount := tlv.pstCount()
-	if pstCount < 0 || pstCount > MaxPathSetupTypes {
+	pstCount := len(tlv.PathSetupTypes)
+	if pstCount > MaxPathSetupTypes {
 		return nil, fmt.Errorf("PathSetupTypeCapability: PST count %d exceeds %d", pstCount, MaxPathSetupTypes)
 	}
 

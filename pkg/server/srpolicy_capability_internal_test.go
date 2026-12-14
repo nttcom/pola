@@ -8,6 +8,7 @@ package server
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net/netip"
 	"slices"
@@ -423,14 +424,40 @@ func TestReceivePCEPMessage_AcceptedAssociations(t *testing.T) {
 func TestRejectSRPolicyAssociationWithoutCapability_SendFailuresStillReject(t *testing.T) {
 	t.Parallel()
 
-	server, client := newTCPConnPair(t)
-	require.NoError(t, client.Close())
-	require.NoError(t, server.Close())
+	tests := []struct {
+		name          string
+		conn          *fakeConn
+		wantPCErrLogs int
+		wantCloseLogs int
+	}{
+		{
+			name:          "PCErrWriteFails",
+			conn:          &fakeConn{r: bytes.NewReader(nil), writeErr: errors.New("write: broken pipe")},
+			wantPCErrLogs: 1,
+			wantCloseLogs: 0,
+		},
+		{
+			name:          "CloseWriteFails",
+			conn:          &fakeConn{r: bytes.NewReader(nil), writeErr: errors.New("write: broken pipe"), failAfter: 1},
+			wantPCErrLogs: 0,
+			wantCloseLogs: 1,
+		},
+	}
 
-	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), server, logger.NewNop(), nil, 0)
-	ss.commitPeerOpen(OpenParams{SessionID: 1, Keepalive: 30, DeadTimer: 120}, pcep.RFCCompliant, nil)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	err := ss.rejectSRPolicyAssociationWithoutCapability(srpaStateReport(t, 7))
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "SRPOLICY-CAPABILITY")
+			lg, logs := logger.NewRecorder(logger.LevelDebug)
+			ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), tt.conn, lg, nil, 0)
+			ss.commitPeerOpen(OpenParams{SessionID: 1, Keepalive: 30, DeadTimer: 120}, pcep.RFCCompliant, nil)
+			ss.setState(SessionStateUp)
+
+			err := ss.rejectSRPolicyAssociationWithoutCapability(srpaStateReport(t, 7))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "SRPOLICY-CAPABILITY")
+			assert.Len(t, logs.FilterByMessage("ERROR! Send PCErr Message"), tt.wantPCErrLogs)
+			assert.Len(t, logs.FilterByMessage("ERROR! Send Close Message"), tt.wantCloseLogs)
+		})
+	}
 }
