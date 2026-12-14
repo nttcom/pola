@@ -4606,6 +4606,7 @@ func TestHandleSRPolicyWithPLSPID_ExtractRouterIDsFails(t *testing.T) {
 	ted := &table.LsTED{Nodes: map[string]*table.LsNode{}}
 	ss := NewSession(testLocalOpen(1), netip.MustParseAddr("10.0.255.1"), nil, logger.NewNop(), ted, 0)
 	sr := newTestStateReport(t, 1, 0) // src/dst addresses are absent from the TED
+	sr.LSPObject.DFlag = true
 
 	assert.Error(t, ss.handleStateReport(sr, pcep.NewPCRptMessage()))
 }
@@ -4709,6 +4710,7 @@ func TestHandleSRPolicyWithPLSPID_CreateEroFromSegmentListErrorIsPropagated(t *t
 		}})
 
 	sr := newTestStateReport(t, 1, 0)
+	sr.LSPObject.DFlag = true
 	sr.LSPObject.SrcAddr = srcAddr
 	matchAssociationSourceToSender(sr)
 	sr.LSPObject.DstAddr = dstAddr
@@ -4740,6 +4742,7 @@ func TestHandleSRPolicyWithPLSPID_ComputesPathFromTED(t *testing.T) {
 		[]pcep.CapabilityInterface{pcep.NewSRPCECapability(true, false, 0)})
 
 	sr := newTestStateReport(t, 1, 0)
+	sr.LSPObject.DFlag = true
 	sr.LSPObject.SrcAddr = srcAddr
 	matchAssociationSourceToSender(sr)
 	sr.LSPObject.DstAddr = dstAddr
@@ -4771,6 +4774,7 @@ func TestHandleSRPolicyWithPLSPID_EmptyComputedPathIsRejected(t *testing.T) {
 		[]pcep.CapabilityInterface{pcep.NewSRPCECapability(true, false, 0)})
 
 	sr := newTestStateReport(t, 1, 0)
+	sr.LSPObject.DFlag = true
 	sr.LSPObject.SrcAddr = selfAddr
 	matchAssociationSourceToSender(sr)
 	sr.LSPObject.DstAddr = selfAddr
@@ -4800,6 +4804,7 @@ func TestHandleSRPolicyWithPLSPID_SendPCUpdateFailureIsPropagated(t *testing.T) 
 		[]pcep.CapabilityInterface{pcep.NewSRPCECapability(true, false, 0)})
 
 	sr := newTestStateReport(t, 1, 0)
+	sr.LSPObject.DFlag = true
 	sr.LSPObject.SrcAddr = srcAddr
 	matchAssociationSourceToSender(sr)
 	sr.LSPObject.DstAddr = dstAddr
@@ -4831,6 +4836,7 @@ func TestHandleSRPolicyWithPLSPID_SendPCUpdateFailureWithoutReportedPathRegister
 		[]pcep.CapabilityInterface{pcep.NewSRPCECapability(true, false, 0)})
 
 	sr := newTestStateReport(t, 1, 0)
+	sr.LSPObject.DFlag = true
 	sr.LSPObject.SrcAddr = srcAddr
 	matchAssociationSourceToSender(sr)
 	sr.LSPObject.DstAddr = dstAddr
@@ -4881,6 +4887,7 @@ func newStoredDynamicSession(t *testing.T, dyn *table.DynamicPath) (*Session, *p
 	ss.srPolicies = append(ss.srPolicies, policy)
 
 	sr := newTestStateReport(t, 1, 0)
+	sr.LSPObject.DFlag = true
 	sr.LSPObject.SrcAddr = srcAddr
 	matchAssociationSourceToSender(sr)
 	sr.LSPObject.DstAddr = dstAddr
@@ -6648,6 +6655,7 @@ func newFlexAlgoReport(t *testing.T, srpID uint32, src, dst netip.Addr) *pcep.St
 	t.Helper()
 
 	sr := newTestStateReport(t, 1, srpID)
+	sr.LSPObject.DFlag = true
 	sr.LSPObject.SrcAddr = src
 	matchAssociationSourceToSender(sr)
 	sr.LSPObject.DstAddr = dst

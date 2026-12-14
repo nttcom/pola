@@ -39,6 +39,7 @@ func newSyncTestReport(t *testing.T, plspID uint32) *pcep.StateReport {
 	t.Helper()
 
 	sr := newTestStateReport(t, plspID, 0)
+	sr.LSPObject.DFlag = true
 	sr.LSPObject.SrcAddr = syncTestSrc
 	matchAssociationSourceToSender(sr)
 	sr.LSPObject.DstAddr = syncTestDst
@@ -502,6 +503,7 @@ func TestSyncReportCanRevokePendingDelegation(t *testing.T) {
 	assert.Equal(t, 1, pendingCount(ss))
 
 	revocation := newSyncTestReport(t, 1)
+	revocation.LSPObject.DFlag = false
 	revocation.LSPObject.SFlag = true
 	require.NoError(t, ss.handleStateReport(revocation, pcep.NewPCRptMessage()))
 	assert.Zero(t, pendingCount(ss))
@@ -526,6 +528,7 @@ func TestDelegationRevokedAfterLSPSyncWhileTEDIsPending(t *testing.T) {
 	assert.Equal(t, 1, pendingCount(ss))
 
 	revocation := newSyncTestReport(t, 1)
+	revocation.LSPObject.DFlag = false
 	require.NoError(t, ss.handleStateReport(revocation, pcep.NewPCRptMessage()))
 	assert.Zero(t, pendingCount(ss))
 
@@ -566,4 +569,48 @@ func TestStaleDelegatedSRPolicyDuringSyncKeepsNewerPending(t *testing.T) {
 	ss.pendingMu.Unlock()
 	require.NotNil(t, kept)
 	assert.Equal(t, uint16(5), kept.LSPObject.LSPID, "a stale report must not replace the newer pending report")
+}
+
+// PCUpd is only valid for delegated LSPs (RFC 8231 §5.7, §5.8.2).
+func TestUndelegatedAsyncReportIsNotRecomputed(t *testing.T) {
+	t.Parallel()
+
+	s := newSyncTestServer()
+	ss, client := newSyncTestSession(t, s)
+	ch := startSyncLoop(t, s)
+
+	ch <- newSyncTestElems()
+
+	require.Eventually(t, func() bool { _, ready := s.tedState(); return ready }, time.Second, time.Millisecond)
+
+	sr := newSyncTestReport(t, 1)
+	sr.LSPObject.DFlag = false
+	require.NoError(t, ss.handleStateReport(sr, pcep.NewPCRptMessage()))
+
+	requireNoPCEPMessage(t, client)
+	requireSegments(t, ss, 1, reportedSegments)
+	assert.Zero(t, pendingCount(ss))
+}
+
+func TestUndelegatedReportClearsPendingRecompute(t *testing.T) {
+	t.Parallel()
+
+	s := newSyncTestServer()
+	ss, client := newSyncTestSession(t, s)
+	ch := startSyncLoop(t, s)
+
+	require.NoError(t, ss.handleStateReport(newSyncTestReport(t, 1), pcep.NewPCRptMessage()))
+	assert.Equal(t, 1, pendingCount(ss))
+
+	revocation := newSyncTestReport(t, 1)
+	revocation.LSPObject.DFlag = false
+	require.NoError(t, ss.handleStateReport(revocation, pcep.NewPCRptMessage()))
+	assert.Zero(t, pendingCount(ss))
+
+	ch <- newSyncTestElems()
+
+	require.Eventually(t, func() bool { _, ready := s.tedState(); return ready }, time.Second, time.Millisecond)
+	syncReportMu(t, ss)
+	requireNoPCEPMessage(t, client)
+	requireSegments(t, ss, 1, reportedSegments)
 }
