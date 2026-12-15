@@ -456,13 +456,23 @@ func (n *LsNode) NodeSegment(plane Plane) (Segment, error) {
 	}
 
 	if plane.DataPlane == DPSRv6 {
-		return n.nodeSegmentSRv6(plane.Algorithm)
+		return asSegment(n.SRv6NodeSegment(plane.Algorithm))
 	}
 
-	return n.nodeSegmentSRMPLS(plane.Family, plane.Algorithm)
+	return asSegment(n.SRMPLSNodeSegment(plane.Family, plane.Algorithm))
 }
 
-func (n *LsNode) nodeSegmentSRMPLS(af AddressFamily, algo Algorithm) (Segment, error) {
+// asSegment prevents a failed lookup from returning a non-nil Segment.
+func asSegment[S Segment](seg S, err error) (Segment, error) {
+	if err != nil {
+		return nil, err
+	}
+
+	return seg, nil
+}
+
+// SRMPLSNodeSegment returns n's Prefix-SID label for af and algo.
+func (n *LsNode) SRMPLSNodeSegment(af AddressFamily, algo Algorithm) (SegmentSRMPLS, error) {
 	for _, prefix := range n.Prefixes {
 		idx, ok := prefix.SIDIndex(algo)
 		if !ok || FamilyOfAddr(prefix.Prefix.Addr()) != af {
@@ -470,48 +480,235 @@ func (n *LsNode) nodeSegmentSRMPLS(af AddressFamily, algo Algorithm) (Segment, e
 		}
 
 		if n.SrgbBegin == 0 {
-			return nil, fmt.Errorf("cannot resolve prefix-SID index %d without an SRGB", idx)
+			return SegmentSRMPLS{}, fmt.Errorf("cannot resolve prefix-SID index %d without an SRGB", idx)
 		}
 
 		label, ok := srgbLabel(n, idx)
 		if !ok {
-			return nil, fmt.Errorf("prefix-SID index %d is out of range for SRGB [%d, %d)", idx, n.SrgbBegin, n.SrgbEnd)
+			return SegmentSRMPLS{}, fmt.Errorf("prefix-SID index %d is out of range for SRGB [%d, %d)", idx, n.SrgbBegin, n.SrgbEnd)
 		}
 
 		return NewSegmentSRMPLS(label), nil
 	}
 
-	return nil, fmt.Errorf("node doesn't have a %s Prefix-SID for algorithm %s", af, algo)
+	return SegmentSRMPLS{}, fmt.Errorf("node doesn't have a %s Prefix-SID for algorithm %s", af, algo)
 }
 
-func (n *LsNode) nodeSegmentSRv6(algo Algorithm) (Segment, error) {
-	// Prefer an End/uN SID; otherwise, use the first matching SID.
-	// Advertisement order is not stable.
-	var fallback *LsSrv6SID
+// SRv6NodeSegment returns n's SRv6 node SID for algo.
+func (n *LsNode) SRv6NodeSegment(algo Algorithm) (SegmentSRv6, error) {
+	nodeSID := n.srv6NodeSID(algo)
+	if nodeSID == nil {
+		return SegmentSRv6{}, fmt.Errorf("node doesn't have a Node SID for algorithm %s", algo)
+	}
 
-	for _, srv6SID := range n.SRv6SIDs {
-		if srv6SID == nil || Algorithm(srv6SID.EndpointBehavior.Algorithm) != algo {
+	sid, err := ParseSRv6SID(nodeSID.Sids[FirstSIDIndex])
+	if err != nil {
+		return SegmentSRv6{}, fmt.Errorf("SRv6 SID %q is invalid: %w", nodeSID.Sids[FirstSIDIndex], err)
+	}
+
+	return n.withNodeNAI(newSRv6Segment(sid, nodeSID.EndpointBehavior.Behavior, nodeSID.SIDStructure)), nil
+}
+
+// srv6NodeSID prefers an End/uN SID because advertisement order is unstable,
+// falling back to the first SID for algo.
+func (n *LsNode) srv6NodeSID(algo Algorithm) *LsSrv6SID {
+	var first *LsSrv6SID
+
+	for _, s := range n.SRv6SIDs {
+		if s == nil || len(s.Sids) <= FirstSIDIndex || Algorithm(s.EndpointBehavior.Algorithm) != algo {
 			continue
 		}
 
-		if len(srv6SID.Sids) <= FirstSIDIndex {
+		if isNodeSIDBehavior(s.EndpointBehavior.Behavior) {
+			return s
+		}
+
+		if first == nil {
+			first = s
+		}
+	}
+
+	return first
+}
+
+// LocalSRv6SID is a SID instantiated by a node, resolved against the TED.
+type LocalSRv6SID struct {
+	Segment SegmentSRv6
+	// Advertised is false when the TED lacks the SID; Segment is then opaque
+	// and Algorithm is meaningless.
+	Advertised  bool
+	Algorithm   Algorithm
+	Adjacencies []*LsLink
+}
+
+// LookupSRv6SID resolves sid, a SID instantiated by n.
+// The NAI identifies its owner; attributes come only from sid's advertisement.
+func (n *LsNode) LookupSRv6SID(sid SRv6SID) (LocalSRv6SID, error) {
+	ads := n.srv6SIDAdvertisements(sid)
+	if len(ads) == 0 {
+		return LocalSRv6SID{Segment: n.withNodeNAI(newSRv6Segment(sid, BehaviorOpaque, nil))}, nil
+	}
+
+	first := ads[0]
+	seg := newSRv6Segment(sid, first.behavior, first.structure)
+
+	if first.link != nil {
+		seg = withAdjacencyNAI(seg, first.link)
+	} else {
+		seg = n.withNodeNAI(seg)
+	}
+
+	local := LocalSRv6SID{Segment: seg, Advertised: true, Algorithm: first.algorithm}
+
+	for _, ad := range ads {
+		if ad.algorithm != local.Algorithm {
+			return LocalSRv6SID{}, fmt.Errorf("SRv6 SID %s is advertised for both algorithm %s and %s", sid, local.Algorithm, ad.algorithm)
+		}
+
+		if ad.link != nil && !slices.Contains(local.Adjacencies, ad.link) {
+			local.Adjacencies = append(local.Adjacencies, ad.link)
+		}
+	}
+
+	return local, nil
+}
+
+type srv6SIDAdvertisement struct {
+	behavior  uint16
+	algorithm Algorithm
+	structure *SIDStructure
+	link      *LsLink
+}
+
+// srv6SIDAdvertisements lists End.X advertisements before node-level
+// advertisements so that the latter cannot hide an adjacency.
+func (n *LsNode) srv6SIDAdvertisements(sid SRv6SID) []srv6SIDAdvertisement {
+	var ads []srv6SIDAdvertisement
+
+	for _, l := range n.Links {
+		if l == nil {
 			continue
 		}
 
-		if isEndpointBehavior(srv6SID.EndpointBehavior.Behavior) {
-			return segmentOfSRv6SID(srv6SID)
-		}
-
-		if fallback == nil {
-			fallback = srv6SID
+		for _, s := range l.Srv6EndXSIDs {
+			if s != nil && containsSID(s.Sids, sid) {
+				ads = append(ads, srv6SIDAdvertisement{s.EndpointBehavior.Behavior, Algorithm(s.EndpointBehavior.Algorithm), s.Srv6SIDStructure, l})
+			}
 		}
 	}
 
-	if fallback != nil {
-		return segmentOfSRv6SID(fallback)
+	for _, s := range n.SRv6SIDs {
+		if s != nil && containsSID(s.Sids, sid) {
+			ads = append(ads, srv6SIDAdvertisement{s.EndpointBehavior.Behavior, Algorithm(s.EndpointBehavior.Algorithm), s.SIDStructure, nil})
+		}
 	}
 
-	return nil, fmt.Errorf("node doesn't have a Node SID for algorithm %s", algo)
+	return ads
+}
+
+// AdjSIDMember is one link advertising an Adj-SID.
+type AdjSIDMember struct {
+	Link   *LsLink
+	AdjSID AdjSID
+}
+
+// AdjSIDMembers returns all links advertising label as an Adj-SID.
+func (n *LsNode) AdjSIDMembers(label uint32) []AdjSIDMember {
+	var members []AdjSIDMember
+
+	for _, l := range n.Links {
+		if l == nil {
+			continue
+		}
+
+		for _, adj := range l.AdjSids {
+			if adj.Sid == label {
+				members = append(members, AdjSIDMember{Link: l, AdjSID: adj})
+			}
+		}
+	}
+
+	return members
+}
+
+// PrefixSIDIndex reports whether n advertises Prefix-SID index, and whether
+// any such advertisement belongs to plane's algorithm and address family.
+func (n *LsNode) PrefixSIDIndex(index uint32, plane Plane) (advertised, inPlane bool) {
+	for _, prefix := range n.Prefixes {
+		if prefix == nil {
+			continue
+		}
+
+		for _, sid := range prefix.SIDs {
+			if sid.Index != index {
+				continue
+			}
+
+			advertised = true
+			inPlane = inPlane || (sid.Algorithm == plane.Algorithm && FamilyOfAddr(prefix.Prefix.Addr()) == plane.Family)
+		}
+	}
+
+	return advertised, inPlane
+}
+
+// SRGBIndex converts a label to a Prefix-SID index using n's SRGB.
+func (n *LsNode) SRGBIndex(label uint32) (uint32, bool) {
+	if n.SrgbBegin == 0 || label < n.SrgbBegin || (n.SrgbEnd > n.SrgbBegin && label >= n.SrgbEnd) {
+		return 0, false
+	}
+
+	return label - n.SrgbBegin, true
+}
+
+// containsSID reports whether sids contains sid. All SIDs in one
+// advertisement share its Endpoint Behavior and SID Structure.
+func containsSID(sids []string, sid SRv6SID) bool {
+	return slices.ContainsFunc(sids, func(v string) bool {
+		addr, err := netip.ParseAddr(v)
+		return err == nil && addr == netip.Addr(sid)
+	})
+}
+
+func newSRv6Segment(sid SRv6SID, behavior uint16, structure *SIDStructure) SegmentSRv6 {
+	return SegmentSRv6{
+		Sid:       sid,
+		Behavior:  behavior,
+		Structure: structure.Clone(),
+		USid:      IsUSidBehavior(behavior),
+	}
+}
+
+// withNodeNAI sets n's IPv6 loopback as the Node ID NAI (RFC 9603 §4.3.1).
+// Without one, the NAI is absent.
+func (n *LsNode) withNodeNAI(seg SegmentSRv6) SegmentSRv6 {
+	if addr, err := n.LoopbackAddr(AFIPv6); err == nil {
+		seg.LocalAddr = addr
+	}
+
+	return seg
+}
+
+// withAdjacencyNAI sets the adjacency NAI from l's IPv6 endpoints (RFC 9603 §4.3.1).
+// Link-local endpoints require interface IDs; otherwise, the NAI is absent.
+func withAdjacencyNAI(seg SegmentSRv6, l *LsLink) SegmentSRv6 {
+	local, remote := l.Local.IPv6, l.Remote.IPv6
+	if !local.IsValid() || !remote.IsValid() || local.IsLinkLocalUnicast() != remote.IsLinkLocalUnicast() {
+		return seg
+	}
+
+	if local.IsLinkLocalUnicast() {
+		if l.Local.InterfaceID == nil || l.Remote.InterfaceID == nil {
+			return seg
+		}
+
+		localID, remoteID := *l.Local.InterfaceID, *l.Remote.InterfaceID
+		seg.LocalIfaceID, seg.RemoteIfaceID = &localID, &remoteID
+	}
+
+	seg.LocalAddr, seg.RemoteAddr = local, remote
+
+	return seg
 }
 
 // ParticipatesIn reports whether the node advertises the plane's algorithm.
@@ -523,15 +720,6 @@ func (n *LsNode) ParticipatesIn(plane Plane) bool {
 	}
 
 	return slices.Contains(n.SRAlgorithms, plane.Algorithm)
-}
-
-func segmentOfSRv6SID(srv6SID *LsSrv6SID) (Segment, error) {
-	sid, err := ParseSRv6SID(srv6SID.Sids[FirstSIDIndex])
-	if err != nil {
-		return nil, fmt.Errorf("SRv6 SID %q is invalid: %w", srv6SID.Sids[FirstSIDIndex], err)
-	}
-
-	return NewSegmentSRv6FromLsSrv6SID(sid, srv6SID)
 }
 
 // candidatePlanes lists the valid (family, data plane) combinations.
@@ -610,6 +798,10 @@ func (n *LsNode) LoopbackAddr(af AddressFamily) (netip.Addr, error) {
 	}
 
 	for _, prefix := range n.Prefixes {
+		if prefix == nil {
+			continue
+		}
+
 		addr := prefix.Prefix.Addr()
 		if prefix.Prefix.Bits() != addr.BitLen() {
 			continue
@@ -1084,15 +1276,6 @@ func NewLsSrv6SID(node *LsNode) *LsSrv6SID {
 	return &LsSrv6SID{
 		LocalNode: node,
 	}
-}
-
-// hasSID reports whether s advertises sid.
-// All SIDs in an entry share the same Endpoint Behavior and SID Structure.
-func (s *LsSrv6SID) hasSID(sid SRv6SID) bool {
-	return slices.ContainsFunc(s.Sids, func(v string) bool {
-		addr, err := netip.ParseAddr(v)
-		return err == nil && addr == netip.Addr(sid)
-	})
 }
 
 // UpdateTED updates the TED with this SRv6 SID's information.

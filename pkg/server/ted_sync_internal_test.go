@@ -571,7 +571,7 @@ func TestStaleDelegatedSRPolicyDuringSyncKeepsNewerPending(t *testing.T) {
 	assert.Equal(t, uint16(5), kept.LSPObject.LSPID, "a stale report must not replace the newer pending report")
 }
 
-// PCUpd is only valid for delegated LSPs (RFC 8231 §5.7, §5.8.2).
+// PCUpd is only valid for delegated LSPs (RFC 8231 §5.7, §5.8.3).
 func TestUndelegatedAsyncReportIsNotRecomputed(t *testing.T) {
 	t.Parallel()
 

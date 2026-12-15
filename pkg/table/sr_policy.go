@@ -225,8 +225,20 @@ const (
 	BehaviorReserved uint16 = 0x0000
 	// BehaviorEND is the END endpoint behavior.
 	BehaviorEND uint16 = 0x0001
+	// BehaviorENDPSPUSP is End with PSP and USP.
+	BehaviorENDPSPUSP uint16 = 0x0004
+	// BehaviorENDUSDFirst is the first End behavior with USD.
+	BehaviorENDUSDFirst uint16 = 0x001C
+	// BehaviorENDUSDLast is the last End behavior with USD (PSP, USP, and USD).
+	BehaviorENDUSDLast uint16 = 0x001F
 	// BehaviorENDX is the End.X endpoint behavior.
 	BehaviorENDX uint16 = 0x0005
+	// BehaviorENDXPSPUSP is End.X with PSP and USP.
+	BehaviorENDXPSPUSP uint16 = 0x0008
+	// BehaviorENDXUSDFirst is the first End.X behavior with USD.
+	BehaviorENDXUSDFirst uint16 = 0x0020
+	// BehaviorENDXUSDLast is the last End.X behavior with USD.
+	BehaviorENDXUSDLast uint16 = 0x0023
 	// BehaviorUNFirst is the first uN endpoint behavior value.
 	BehaviorUNFirst uint16 = 0x002B
 	// BehaviorUNLast is the last uN endpoint behavior value.
@@ -243,12 +255,24 @@ const (
 	BehaviorOpaque uint16 = 0xFFFF
 )
 
-// isEndpointBehavior reports whether behavior can serve as an SRv6 node segment:
-// End (including its flavors) or uN (RFC 9800).
-func isEndpointBehavior(behavior uint16) bool {
-	return (behavior >= BehaviorEND && behavior <= 0x0004) ||
-		(behavior >= 0x001C && behavior <= 0x001F) ||
-		(behavior >= BehaviorUNFirst && behavior <= BehaviorUNLast)
+// isENDBehavior reports whether behavior is End with any flavor (RFC 8986 §10.2).
+func isENDBehavior(behavior uint16) bool {
+	return (behavior >= BehaviorEND && behavior <= BehaviorENDPSPUSP) ||
+		(behavior >= BehaviorENDUSDFirst && behavior <= BehaviorENDUSDLast)
+}
+
+// IsAdjacencyBehavior reports whether behavior is End.X with any flavor
+// (RFC 8986 §10.2) or uA (RFC 9800), which require a link to execute.
+func IsAdjacencyBehavior(behavior uint16) bool {
+	return (behavior >= BehaviorENDX && behavior <= BehaviorENDXPSPUSP) ||
+		(behavior >= BehaviorENDXUSDFirst && behavior <= BehaviorENDXUSDLast) ||
+		(behavior >= BehaviorUAFirst && behavior <= BehaviorUALast)
+}
+
+// isNodeSIDBehavior reports whether behavior can serve as an SRv6 node segment:
+// End (RFC 8986) or uN (RFC 9800).
+func isNodeSIDBehavior(behavior uint16) bool {
+	return isENDBehavior(behavior) || (behavior >= BehaviorUNFirst && behavior <= BehaviorUNLast)
 }
 
 // IsUSidBehavior reports whether behavior is a uN or uA behavior.
@@ -262,7 +286,7 @@ func BehaviorToString(behavior uint16) string {
 	switch {
 	case behavior == BehaviorReserved:
 		return "RESERVED"
-	case behavior == BehaviorEND:
+	case isENDBehavior(behavior):
 		return "END"
 	case behavior == BehaviorENDX:
 		return "ENDX"
@@ -345,64 +369,6 @@ func NewSegmentSRv6(sid SRv6SID) SegmentSRv6 {
 	return SegmentSRv6{
 		Sid: sid,
 	}
-}
-
-// NewSegmentSRv6FromLsSrv6SID enriches an SRv6 segment with TED data.
-func NewSegmentSRv6FromLsSrv6SID(sid SRv6SID, s *LsSrv6SID) (SegmentSRv6, error) {
-	seg := SegmentSRv6{Sid: sid}
-
-	if s == nil || len(s.Sids) == 0 {
-		return seg, errors.New("no SRv6 SIDs available")
-	}
-
-	addr, err := netip.ParseAddr(s.Sids[FirstSIDIndex])
-	if err != nil {
-		return seg, fmt.Errorf("SRv6 SID %q is invalid: %w", s.Sids[FirstSIDIndex], err)
-	}
-
-	seg.LocalAddr = addr
-	seg.Structure = s.SIDStructure.Clone()
-	seg.Behavior = s.EndpointBehavior.Behavior
-
-	if IsUSidBehavior(s.EndpointBehavior.Behavior) {
-		seg.USid = true
-	}
-
-	return seg, nil
-}
-
-// NewSegmentSRv6FromTED creates a segment using the SID's TED entry, falling back to the first
-// End/uN SID matching the algorithm, or the first matching SID if none exists.
-func NewSegmentSRv6FromTED(sid SRv6SID, n *LsNode, algo Algorithm) (SegmentSRv6, error) {
-	var fallback, nodeSID *LsSrv6SID
-
-	for _, srv6SID := range n.SRv6SIDs {
-		if srv6SID == nil || len(srv6SID.Sids) == 0 {
-			continue
-		}
-
-		if srv6SID.hasSID(sid) {
-			return NewSegmentSRv6FromLsSrv6SID(sid, srv6SID)
-		}
-
-		if Algorithm(srv6SID.EndpointBehavior.Algorithm) != algo {
-			continue
-		}
-
-		if fallback == nil {
-			fallback = srv6SID
-		}
-
-		if nodeSID == nil && isEndpointBehavior(srv6SID.EndpointBehavior.Behavior) {
-			nodeSID = srv6SID
-		}
-	}
-
-	if nodeSID != nil {
-		fallback = nodeSID
-	}
-
-	return NewSegmentSRv6FromLsSrv6SID(sid, fallback)
 }
 
 // SegmentSRMPLS represents an SR-MPLS segment.

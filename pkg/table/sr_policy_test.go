@@ -327,6 +327,10 @@ func TestBehaviorToString(t *testing.T) {
 	}{
 		{"Reserved", table.BehaviorReserved, "RESERVED"},
 		{"End", table.BehaviorEND, "END"},
+		{"End with PSP & USP", table.BehaviorENDPSPUSP, "END"},
+		{"End with USD", table.BehaviorENDUSDFirst, "END"},
+		{"End with PSP, USP & USD", table.BehaviorENDUSDLast, "END"},
+		{"End.DT6", 0x0012, "UNKNOWN"},
 		{"End.X", table.BehaviorENDX, "ENDX"},
 		{"uN", table.BehaviorUN, "UN"},
 		{"uA", table.BehaviorUA, "UA"},
@@ -458,6 +462,35 @@ func TestIsUSidBehavior(t *testing.T) {
 	}
 }
 
+func TestIsAdjacencyBehavior(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		behavior uint16
+		want     bool
+	}{
+		{"End", table.BehaviorEND, false},
+		{"End.X", table.BehaviorENDX, true},
+		{"End.X range end", table.BehaviorENDXPSPUSP, true},
+		{"End.X USD range start", table.BehaviorENDXUSDFirst, true},
+		{"End.X USD range end", table.BehaviorENDXUSDLast, true},
+		{"just above End.X USD range", table.BehaviorENDXUSDLast + 1, false},
+		{"just below uA range", table.BehaviorUAFirst - 1, false},
+		{"uA range start", table.BehaviorUAFirst, true},
+		{"uA behavior", table.BehaviorUA, true},
+		{"uA range end", table.BehaviorUALast, true},
+		{"just above uA range", table.BehaviorUALast + 1, false},
+		{"uN behavior", table.BehaviorUN, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, table.IsAdjacencyBehavior(tt.behavior))
+		})
+	}
+}
+
 func TestSIDStructure_Validate(t *testing.T) {
 	t.Parallel()
 
@@ -481,218 +514,6 @@ func TestSIDStructure_Validate(t *testing.T) {
 			}
 
 			assert.NoError(t, err)
-		})
-	}
-}
-
-func TestNewSegmentSRv6FromLsSrv6SID_NoSIDsAvailable(t *testing.T) {
-	t.Parallel()
-
-	sid := table.SRv6SID(netip.MustParseAddr("2001:db8::1"))
-
-	_, err := table.NewSegmentSRv6FromLsSrv6SID(sid, nil)
-	require.EqualError(t, err, "no SRv6 SIDs available")
-
-	_, err = table.NewSegmentSRv6FromLsSrv6SID(sid, &table.LsSrv6SID{})
-	require.EqualError(t, err, "no SRv6 SIDs available")
-}
-
-func TestNewSegmentSRv6FromTED(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name    string
-		sid     string // default 2001:db8::1
-		node    *table.LsNode
-		want    table.SegmentSRv6
-		wantErr bool
-	}{
-		{
-			name: "an advertised SID uses its own TED attributes",
-			sid:  "2001:db8:0:b::",
-			node: &table.LsNode{
-				SRv6SIDs: []*table.LsSrv6SID{
-					{
-						Sids:             []string{testSRv6Addr},
-						SIDStructure:     &table.SIDStructure{LocalBlock: 32, LocalNode: 16},
-						EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND},
-					},
-					nil,
-					{
-						Sids:             []string{"2001:db8:0:b::"},
-						SIDStructure:     &table.SIDStructure{LocalBlock: 32, LocalNode: 16, LocalFunc: 16},
-						EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorOpaque},
-					},
-				},
-			},
-			want: table.SegmentSRv6{
-				Sid:       table.SRv6SID(netip.MustParseAddr("2001:db8:0:b::")),
-				LocalAddr: netip.MustParseAddr("2001:db8:0:b::"),
-				Behavior:  table.BehaviorOpaque,
-				Structure: &table.SIDStructure{LocalBlock: 32, LocalNode: 16, LocalFunc: 16},
-			},
-		},
-		{
-			name: "a non-first SID uses its entry's TED attributes",
-			sid:  "2001:db8:0:c::",
-			node: &table.LsNode{
-				SRv6SIDs: []*table.LsSrv6SID{
-					{
-						Sids:             []string{testSRv6Addr},
-						EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND},
-					},
-					{
-						Sids:             []string{"2001:db8:0:b::", "2001:db8:0:c::"},
-						SIDStructure:     &table.SIDStructure{LocalBlock: 32, LocalNode: 16, LocalFunc: 16},
-						EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorOpaque},
-					},
-				},
-			},
-			want: table.SegmentSRv6{
-				Sid:       table.SRv6SID(netip.MustParseAddr("2001:db8:0:c::")),
-				LocalAddr: netip.MustParseAddr("2001:db8:0:b::"),
-				Behavior:  table.BehaviorOpaque,
-				Structure: &table.SIDStructure{LocalBlock: 32, LocalNode: 16, LocalFunc: 16},
-			},
-		},
-		{
-			name: "an unadvertised SID uses the node's first SID attributes",
-			node: &table.LsNode{
-				SRv6SIDs: []*table.LsSrv6SID{
-					{
-						Sids:             []string{testSRv6Addr},
-						SIDStructure:     &table.SIDStructure{LocalBlock: 32, LocalNode: 16},
-						EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND},
-					},
-					{Sids: []string{"2001:db8:0:b::"}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorOpaque}},
-				},
-			},
-			want: table.SegmentSRv6{
-				Sid:       table.SRv6SID(netip.MustParseAddr("2001:db8::1")),
-				LocalAddr: netip.MustParseAddr(testSRv6Addr),
-				Behavior:  table.BehaviorEND,
-				Structure: &table.SIDStructure{LocalBlock: 32, LocalNode: 16},
-			},
-		},
-		{
-			name: "an unadvertised SID uses the first matching SID's attributes",
-			node: &table.LsNode{
-				SRv6SIDs: []*table.LsSrv6SID{
-					{Sids: []string{"2001:db8:0:b::"}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND, Algorithm: 128}},
-					{Sids: []string{testSRv6Addr}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND}},
-				},
-			},
-			want: table.SegmentSRv6{
-				Sid:       table.SRv6SID(netip.MustParseAddr("2001:db8::1")),
-				LocalAddr: netip.MustParseAddr(testSRv6Addr),
-				Behavior:  table.BehaviorEND,
-			},
-		},
-		{
-			name: "End SID copies structure and clears USid",
-			node: &table.LsNode{
-				SRv6SIDs: []*table.LsSrv6SID{
-					{
-						Sids:             []string{testSRv6Addr},
-						SIDStructure:     &table.SIDStructure{LocalBlock: 32, LocalNode: 16, LocalFunc: 16, LocalArg: 0},
-						EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND},
-					},
-				},
-			},
-			want: table.SegmentSRv6{
-				Sid:       table.SRv6SID(netip.MustParseAddr("2001:db8::1")),
-				LocalAddr: netip.MustParseAddr(testSRv6Addr),
-				Behavior:  table.BehaviorEND,
-				Structure: &table.SIDStructure{LocalBlock: 32, LocalNode: 16, LocalFunc: 16},
-				USid:      false,
-			},
-		},
-		{
-			name: "uN behavior sets USid",
-			node: &table.LsNode{
-				SRv6SIDs: []*table.LsSrv6SID{
-					{
-						Sids:             []string{"fcbb:bb00:0100::"},
-						SIDStructure:     &table.SIDStructure{LocalBlock: 32, LocalNode: 16},
-						EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorUN},
-					},
-				},
-			},
-			want: table.SegmentSRv6{
-				Sid:       table.SRv6SID(netip.MustParseAddr("2001:db8::1")),
-				LocalAddr: netip.MustParseAddr("fcbb:bb00:0100::"),
-				Behavior:  table.BehaviorUN,
-				Structure: &table.SIDStructure{LocalBlock: 32, LocalNode: 16},
-				USid:      true,
-			},
-		},
-		{
-			name: "entries with empty Sids are skipped",
-			node: &table.LsNode{
-				SRv6SIDs: []*table.LsSrv6SID{
-					{Sids: []string{}},
-					{Sids: []string{testSRv6Addr}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND}},
-				},
-			},
-			want: table.SegmentSRv6{
-				Sid:       table.SRv6SID(netip.MustParseAddr("2001:db8::1")),
-				LocalAddr: netip.MustParseAddr(testSRv6Addr),
-				Behavior:  table.BehaviorEND,
-			},
-		},
-		{
-			name: "nil entries are skipped",
-			node: &table.LsNode{
-				SRv6SIDs: []*table.LsSrv6SID{
-					nil,
-					{Sids: []string{testSRv6Addr}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND}},
-				},
-			},
-			want: table.SegmentSRv6{
-				Sid:       table.SRv6SID(netip.MustParseAddr("2001:db8::1")),
-				LocalAddr: netip.MustParseAddr(testSRv6Addr),
-				Behavior:  table.BehaviorEND,
-			},
-		},
-		{
-			name: "invalid local SID address",
-			node: &table.LsNode{
-				SRv6SIDs: []*table.LsSrv6SID{{Sids: []string{testInvalidAddr}}},
-			},
-			wantErr: true,
-		},
-		{
-			name:    "no SRv6 SIDs advertised",
-			node:    &table.LsNode{},
-			wantErr: true,
-		},
-		{
-			name: "algorithm mismatch is rejected",
-			node: &table.LsNode{
-				SRv6SIDs: []*table.LsSrv6SID{
-					{Sids: []string{testSRv6Addr}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND, Algorithm: 128}},
-				},
-			},
-			wantErr: true,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			sid := tt.sid
-			if sid == "" {
-				sid = "2001:db8::1"
-			}
-
-			got, err := table.NewSegmentSRv6FromTED(table.SRv6SID(netip.MustParseAddr(sid)), tt.node, table.AlgorithmSPF)
-			if tt.wantErr {
-				assert.Error(t, err)
-				return
-			}
-
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
 		})
 	}
 }
