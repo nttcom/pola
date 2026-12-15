@@ -227,6 +227,11 @@ func buildSectionSegments(
 
 	sectionSegs = removeDuplicateFirst(fullList, sectionSegs)
 
+	// Remove the waypoint's node segment when an explicit SRv6 SID is specified.
+	if wp.SID != "" && p.plane.DataPlane == table.DPSRv6 && len(sectionSegs) > 0 {
+		sectionSegs = sectionSegs[:len(sectionSegs)-1]
+	}
+
 	// The spf call above guarantees the node exists in the TED.
 	node, _ := nodeInTED(ted.Nodes, wp.RouterID)
 
@@ -269,9 +274,16 @@ func buildExplicitWaypointSegment(node *table.LsNode, explicitSID string, plane 
 			return nil, invalidInputf("explicit SID %q must be an IPv6 SRv6 SID: %w", explicitSID, err)
 		}
 
-		seg, err := table.NewSegmentSRv6WithNodeInfo(sid, node, plane.Algorithm)
+		seg, err := table.NewSegmentSRv6FromTED(sid, node, plane.Algorithm)
 		if err != nil {
 			return nil, topologyLimitationf(reasonTEDDataIncomplete, "%w", err)
+		}
+
+		// The NAI identifies the node, so retain the node segment's address.
+		if ns, err := node.NodeSegment(plane); err == nil {
+			if nodeSeg, ok := ns.(table.SegmentSRv6); ok {
+				seg.LocalAddr = nodeSeg.LocalAddr
+			}
 		}
 
 		return seg, nil

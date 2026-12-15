@@ -485,6 +485,10 @@ func (n *LsNode) nodeSegmentSRMPLS(af AddressFamily, algo Algorithm) (Segment, e
 }
 
 func (n *LsNode) nodeSegmentSRv6(algo Algorithm) (Segment, error) {
+	// Prefer an End/uN SID; otherwise, use the first matching SID.
+	// Advertisement order is not stable.
+	var fallback *LsSrv6SID
+
 	for _, srv6SID := range n.SRv6SIDs {
 		if srv6SID == nil || Algorithm(srv6SID.EndpointBehavior.Algorithm) != algo {
 			continue
@@ -494,12 +498,17 @@ func (n *LsNode) nodeSegmentSRv6(algo Algorithm) (Segment, error) {
 			continue
 		}
 
-		sid, err := ParseSRv6SID(srv6SID.Sids[FirstSIDIndex])
-		if err != nil {
-			return nil, fmt.Errorf("SRv6 SID %q is invalid: %w", srv6SID.Sids[FirstSIDIndex], err)
+		if isEndpointBehavior(srv6SID.EndpointBehavior.Behavior) {
+			return segmentOfSRv6SID(srv6SID)
 		}
 
-		return NewSegmentSRv6FromLsSrv6SID(sid, srv6SID)
+		if fallback == nil {
+			fallback = srv6SID
+		}
+	}
+
+	if fallback != nil {
+		return segmentOfSRv6SID(fallback)
 	}
 
 	return nil, fmt.Errorf("node doesn't have a Node SID for algorithm %s", algo)
@@ -514,6 +523,15 @@ func (n *LsNode) ParticipatesIn(plane Plane) bool {
 	}
 
 	return slices.Contains(n.SRAlgorithms, plane.Algorithm)
+}
+
+func segmentOfSRv6SID(srv6SID *LsSrv6SID) (Segment, error) {
+	sid, err := ParseSRv6SID(srv6SID.Sids[FirstSIDIndex])
+	if err != nil {
+		return nil, fmt.Errorf("SRv6 SID %q is invalid: %w", srv6SID.Sids[FirstSIDIndex], err)
+	}
+
+	return NewSegmentSRv6FromLsSrv6SID(sid, srv6SID)
 }
 
 // candidatePlanes lists the valid (family, data plane) combinations.
@@ -1066,6 +1084,15 @@ func NewLsSrv6SID(node *LsNode) *LsSrv6SID {
 	return &LsSrv6SID{
 		LocalNode: node,
 	}
+}
+
+// hasSID reports whether s advertises sid.
+// All SIDs in an entry share the same Endpoint Behavior and SID Structure.
+func (s *LsSrv6SID) hasSID(sid SRv6SID) bool {
+	return slices.ContainsFunc(s.Sids, func(v string) bool {
+		addr, err := netip.ParseAddr(v)
+		return err == nil && addr == netip.Addr(sid)
+	})
 }
 
 // UpdateTED updates the TED with this SRv6 SID's information.

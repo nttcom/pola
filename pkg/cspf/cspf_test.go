@@ -688,7 +688,7 @@ func TestWithLooseSourceRouting(t *testing.T) {
 		assert.Equal(t, fullChainSegs, got)
 	})
 
-	t.Run("an explicit waypoint SID that differs from the node's default is kept as a separate segment", func(t *testing.T) {
+	t.Run("an explicit SRv6 waypoint SID replaces the waypoint's node segment", func(t *testing.T) {
 		t.Parallel()
 
 		s2, w, d2 := srv6Node("S2", "2001:db8::1"), srv6Node("W", "2001:db8::2"), srv6Node("D2", "2001:db8::3")
@@ -701,7 +701,6 @@ func TestWithLooseSourceRouting(t *testing.T) {
 		require.NoError(t, err)
 
 		want := []table.Segment{
-			srv6DefaultSeg("2001:db8::2"),
 			table.SegmentSRv6{
 				Sid:       table.SRv6SID(netip.MustParseAddr("2001:db8::2ff")),
 				LocalAddr: netip.MustParseAddr("2001:db8::2"),
@@ -711,6 +710,40 @@ func TestWithLooseSourceRouting(t *testing.T) {
 			srv6DefaultSeg("2001:db8::3"),
 		}
 		assert.Equal(t, want, got)
+	})
+
+	t.Run("an SRv6 node segment is the End SID whatever the advertisement order", func(t *testing.T) {
+		t.Parallel()
+
+		s3, w3, d3 := srv6Node("S3", "2001:db8:1::"), srv6Node("W3", "2001:db8:2::"), srv6Node("D3", "2001:db8:3::")
+		service := func(sid string) *table.LsSrv6SID {
+			return &table.LsSrv6SID{
+				Sids:             []string{sid},
+				EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorOpaque},
+				SIDStructure:     &table.SIDStructure{LocalBlock: 32, LocalNode: 16, LocalFunc: 16},
+			}
+		}
+		w3.SRv6SIDs = append([]*table.LsSrv6SID{service("2001:db8:2:d::"), service("2001:db8:2:b::")}, w3.SRv6SIDs...)
+		connectV6(s3, w3, 1)
+		connectV6(w3, d3, 1)
+		ted := buildTED(s3, w3, d3)
+
+		got, err := cspf.Compute(ted, cspf.Request{Src: "S3", Dst: "D3", Plane: scopeV6SRv6, Metric: table.IGPMetric})
+		require.NoError(t, err)
+		assert.Equal(t, []table.Segment{srv6DefaultSeg("2001:db8:2::"), srv6DefaultSeg("2001:db8:3::")}, got)
+
+		waypoints := []table.Waypoint{{RouterID: "W3", SID: "2001:db8:2:b::"}}
+		got, err = cspf.Compute(ted, cspf.Request{Src: "S3", Dst: "D3", Waypoints: waypoints, Plane: scopeV6SRv6, Metric: table.IGPMetric})
+		require.NoError(t, err)
+		assert.Equal(t, []table.Segment{
+			table.SegmentSRv6{
+				Sid:       table.SRv6SID(netip.MustParseAddr("2001:db8:2:b::")),
+				LocalAddr: netip.MustParseAddr("2001:db8:2::"),
+				Behavior:  table.BehaviorOpaque,
+				Structure: &table.SIDStructure{LocalBlock: 32, LocalNode: 16, LocalFunc: 16},
+			},
+			srv6DefaultSeg("2001:db8:3::"),
+		}, got)
 	})
 
 	t.Run("an explicit SR-MPLS waypoint SID that differs from the node's default is kept as a separate segment", func(t *testing.T) {

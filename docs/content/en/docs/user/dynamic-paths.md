@@ -70,21 +70,20 @@ If multiple planes are possible, such as dual-stack SR-MPLS, the request fails w
 
 The path concatenates shortest paths from the headend through each waypoint, in order, to the endpoint.
 
-By default, Pola uses each waypoint's node SID.
-The optional `sid` overrides the waypoint's node SID with an MPLS label (SR-MPLS) or IPv6 address (SRv6); the SID is not validated against the TED.
-For SRv6, the waypoint must still advertise an SRv6 SID.
-The overriding segment uses the endpoint behavior and SID structure of the waypoint's first SRv6 SID for the requested algorithm.
+By default, each waypoint uses its node SID.
+The optional `sid` overrides the node SID with an MPLS label (SR-MPLS) or IPv6 address (SRv6). It is not validated against the TED.
+
+If `sid` is specified:
+
+- SR-MPLS: The node SID is retained before the explicit label.
+- SRv6: The waypoint must advertise an SRv6 SID. TED attributes are taken from the explicit SID when available, or from the node SID otherwise. The NAI identifies the waypoint.
 
 ## How the path is computed
 
 CSPF runs Dijkstra's algorithm over the links of the selected plane, minimizing one metric. The result contains one node SID for each node after the headend:
 
 - SR-MPLS: the node's Prefix-SID for the requested algorithm, in the plane's address family.
-- SRv6: the node's SRv6 SID advertised for the requested algorithm.
-
-If a node advertises multiple Prefix-SIDs for the requested algorithm, Pola uses the first one received from GoBGP.
-SRv6 SID selection requires an exact algorithm match.
-
+- SRv6: one End or uN SID per node, falling back to the first SID matching the requested algorithm.
 - Long paths produce long segment lists. If a list exceeds the MSD the PCC advertised, the request fails with `PCEP_REQUEST_FAILED`.
 - Adj-SIDs, SID-list compression, and uSID packing are not used.
 - When several equal-cost paths exist, any one of them may be chosen, and repeated computations may differ.

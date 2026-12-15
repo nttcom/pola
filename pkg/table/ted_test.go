@@ -71,6 +71,57 @@ func TestLsNodeNodeSegment(t *testing.T) {
 			plane: planeIPv6SRv6,
 			want:  testSRv6SID2,
 		},
+		{
+			name: "SRv6 node segment is the End SID even when other SIDs come first",
+			node: &table.LsNode{
+				RouterID: testRouterID1,
+				SRv6SIDs: []*table.LsSrv6SID{
+					nil,
+					{Sids: []string{"2001:db8:0:d::"}, EndpointBehavior: table.EndpointBehavior{Behavior: 0x0012}},
+					{Sids: []string{"2001:db8:0:a::"}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorOpaque}},
+					{Sids: []string{testSRv6SID1}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND}},
+				},
+			},
+			plane: planeIPv6SRv6,
+			want:  testSRv6SID1,
+		},
+		{
+			name: "SRv6 node segment is the uN SID",
+			node: &table.LsNode{
+				RouterID: testRouterID1,
+				SRv6SIDs: []*table.LsSrv6SID{
+					{Sids: []string{"2001:db8:0:a::"}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorOpaque}},
+					{Sids: []string{"fcbb:bb00:100::"}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorUN}},
+				},
+			},
+			plane: planeIPv6SRv6,
+			want:  "fcbb:bb00:100::",
+		},
+		{
+			name: "SRv6 node segment is the End SID of the plane's algorithm",
+			node: &table.LsNode{
+				RouterID: testRouterID1,
+				SRv6SIDs: []*table.LsSrv6SID{
+					{Sids: []string{"2001:db8:0:80::"}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND, Algorithm: 128}},
+					{Sids: []string{"2001:db8:0:a::"}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorOpaque}},
+					{Sids: []string{testSRv6SID1}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND}},
+				},
+			},
+			plane: planeIPv6SRv6,
+			want:  testSRv6SID1,
+		},
+		{
+			name: "SRv6 node without an End SID falls back to its first SID",
+			node: &table.LsNode{
+				RouterID: testRouterID1,
+				SRv6SIDs: []*table.LsSrv6SID{
+					{Sids: []string{"2001:db8:0:ff::3"}, EndpointBehavior: table.EndpointBehavior{Behavior: 0x0012}},
+					{Sids: []string{"2001:db8:0:ff::1"}, EndpointBehavior: table.EndpointBehavior{Behavior: 0x0012}},
+				},
+			},
+			plane: planeIPv6SRv6,
+			want:  "2001:db8:0:ff::3",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
