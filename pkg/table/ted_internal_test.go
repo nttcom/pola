@@ -606,3 +606,36 @@ func TestLsLink_Validate(t *testing.T) {
 		})
 	}
 }
+
+func TestWithAdjacencyNAI_MissingOrMismatchedIPv6LeavesNAIAbsent(t *testing.T) {
+	t.Parallel()
+
+	global := netip.MustParseAddr("2001:db8:f::1")
+	globalPeer := netip.MustParseAddr("2001:db8:f::2")
+	linkLocal := netip.MustParseAddr("fe80::1")
+
+	tests := []struct {
+		name string
+		link *LsLink
+	}{
+		{"local IPv6 missing", &LsLink{Remote: LinkEndpoint{IPv6: globalPeer}}},
+		{"remote IPv6 missing", &LsLink{Local: LinkEndpoint{IPv6: global}}},
+		{"link-local local with global remote", &LsLink{
+			Local:  LinkEndpoint{IPv6: linkLocal},
+			Remote: LinkEndpoint{IPv6: globalPeer},
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			base := SegmentSRv6{Behavior: BehaviorEND}
+			got := withAdjacencyNAI(base, tt.link)
+
+			assert.Equal(t, base, got)
+			assert.False(t, got.LocalAddr.IsValid())
+			assert.False(t, got.RemoteAddr.IsValid())
+		})
+	}
+}

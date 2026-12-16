@@ -1929,7 +1929,7 @@ func (ss *Session) recomputePendingLocked() {
 func (ss *Session) handleSRPolicyWithPLSPID(sr *pcep.StateReport) error {
 	ss.logger.Debug("Received SR Policy", logger.Uint32("plspID", sr.LSPObject.PlspID))
 
-	// PCUpd is only valid for delegated LSPs (RFC 8231 §5.7, §5.8.2).
+	// PCUpd is only valid for delegated LSPs (RFC 8231 §5.7, §5.8.3).
 	if !sr.LSPObject.DFlag {
 		ss.logger.Debug("LSP not delegated, not recomputing", logger.Uint32("plspID", sr.LSPObject.PlspID))
 		ss.dropPendingRecompute(sr)

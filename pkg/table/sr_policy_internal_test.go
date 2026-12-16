@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestIsEndpointBehavior(t *testing.T) {
+func TestIsNodeSIDBehavior(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -21,12 +21,13 @@ func TestIsEndpointBehavior(t *testing.T) {
 	}{
 		{0x0000, false}, // reserved
 		{BehaviorEND, true},
-		{0x0004, true},  // End with PSP & USP
+		{0x0003, true}, // End with USP
+		{BehaviorENDPSPUSP, true},
 		{0x0005, false}, // End.X
 		{0x0012, false}, // End.DT6
 		{0x001B, false},
-		{0x001C, true}, // End with USD
-		{0x001F, true}, // End with PSP, USP & USD
+		{BehaviorENDUSDFirst, true},
+		{BehaviorENDUSDLast, true},
 		{0x0020, false},
 		{BehaviorUNFirst, true},
 		{BehaviorUNLast, true},
@@ -36,7 +37,7 @@ func TestIsEndpointBehavior(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(fmt.Sprintf("0x%04X", tt.behavior), func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tt.want, isEndpointBehavior(tt.behavior))
+			assert.Equal(t, tt.want, isNodeSIDBehavior(tt.behavior))
 		})
 	}
 }
