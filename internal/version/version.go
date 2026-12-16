@@ -9,6 +9,7 @@ package version
 import (
 	"runtime"
 	"runtime/debug"
+	"strings"
 )
 
 const devVersion = "dev"
@@ -16,9 +17,23 @@ const devVersion = "dev"
 // version is embedded at build time via ldflags.
 var version = devVersion
 
-// Version returns the release version, or "dev" for local builds.
+// Version returns the release version, falling back to the module version.
 func Version() string {
-	return version
+	return resolve(version, debug.ReadBuildInfo)
+}
+
+func resolve(v string, readBuildInfo func() (*debug.BuildInfo, bool)) string {
+	if v != devVersion {
+		return v
+	}
+
+	if bi, ok := readBuildInfo(); ok {
+		if mv := strings.TrimPrefix(bi.Main.Version, "v"); mv != "" && mv != "(devel)" {
+			return mv
+		}
+	}
+
+	return v
 }
 
 // Info holds version and build metadata for the running binary.
@@ -32,7 +47,7 @@ type Info struct {
 
 // Get returns the current build Info.
 func Get() Info {
-	return getWith(version)
+	return getWith(Version())
 }
 
 func getWith(v string) Info {

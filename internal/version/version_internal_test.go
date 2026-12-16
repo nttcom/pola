@@ -94,3 +94,34 @@ func TestVcsSettings(t *testing.T) {
 		})
 	}
 }
+
+func TestResolve(t *testing.T) {
+	t.Parallel()
+
+	reader := func(v string, ok bool) func() (*debug.BuildInfo, bool) {
+		return func() (*debug.BuildInfo, bool) {
+			return &debug.BuildInfo{Main: debug.Module{Version: v}}, ok
+		}
+	}
+
+	tests := []struct {
+		name string
+		v    string
+		read func() (*debug.BuildInfo, bool)
+		want string
+	}{
+		{"ldflags version wins", "1.2.3", reader("v9.9.9", true), "1.2.3"},
+		{"module version used for go install", devVersion, reader("v1.4.1", true), "1.4.1"},
+		{"local build (devel)", devVersion, reader("(devel)", true), devVersion},
+		{"empty module version", devVersion, reader("", true), devVersion},
+		{"no build info", devVersion, reader("", false), devVersion},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tt.want, resolve(tt.v, tt.read))
+		})
+	}
+}
