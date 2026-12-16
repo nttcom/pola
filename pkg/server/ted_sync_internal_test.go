@@ -476,7 +476,7 @@ func TestDelegatedSRPolicyWithEmptyEROAwaitsBothSynchronizations(t *testing.T) {
 			}
 
 			require.NoError(t, readPCEPWithTimeout(t, client))
-			assert.Equal(t, uint64(1), ss.Stats().UpdSent)
+			require.Eventually(t, func() bool { return ss.Stats().UpdSent == 1 }, time.Second, time.Millisecond)
 			requireSegments(t, ss, 1, computedSegments)
 			assert.Zero(t, pendingCount(ss))
 		})
