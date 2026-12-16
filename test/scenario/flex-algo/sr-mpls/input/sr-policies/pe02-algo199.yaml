@@ -1,0 +1,10 @@
+asn: 65000
+srPolicy:
+  pcepSessionAddr: "10.0.0.2"
+  headendRouterID: "0000.0003.0002"
+  endpointRouterID: "0000.0003.0001"
+  name: "pe02-algo199"
+  color: 199
+  candidatePath:
+    dynamic:
+      algorithm: 199

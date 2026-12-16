@@ -16,6 +16,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/proto"
 
 	pb "github.com/nttcom/pola/api/pola/v1"
 )
@@ -49,7 +50,7 @@ func main() {
 			PeerAddr:         ssAddr.AsSlice(),
 			HeadendRouterId:  "0000.0aff.0001",
 			EndpointRouterId: "0000.0aff.0004",
-			Color:            100,
+			Color:            proto.Uint32(100),
 			PolicyName:       "sample-name",
 			CandidatePath: &pb.CandidatePath{
 				Path: &pb.CandidatePath_Dynamic{

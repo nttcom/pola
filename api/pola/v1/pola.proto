@@ -19,16 +19,23 @@ service PCEService {
 }
 
 message Segment {
+  // MPLS label or SRv6 SID. Must be empty when sid_absent is set.
   string sid = 1;
+  // SRv6 only; rejected for SR-MPLS segments.
   string sid_structure = 2;
   string local_addr = 3;
   string remote_addr = 4;
+  // Sends the segment without a SID (S flag, RFC 8664 §4.3.1 / RFC 9603 §4.3.1).
+  // Requires local_addr and data_plane to identify the NAI and segment type.
   bool sid_absent = 5;
-  // SRv6 endpoint behavior advertised by the TED (RFC 9603 §4.3.1).
+  // SRv6 endpoint behavior (RFC 9603 §4.3.1); 0 derives it. Rejected for SR-MPLS segments.
   uint32 behavior = 6;
   // Interface ID for link-local NAI scoping (RFC 8664/9603 §4.3.1).
   optional uint32 local_iface_id = 7;
   optional uint32 remote_iface_id = 8;
+  // Required with sid_absent. Otherwise optional, and must match the SID's
+  // family when set. Always populated in responses.
+  DataPlane data_plane = 9;
 }
 
 enum AddressFamily {
@@ -57,6 +64,8 @@ enum SRPolicyState {
 }
 
 message DynamicPath {
+  // Required for the default SPF algorithm; unset for Flex-Algo, which uses
+  // the metric defined in the FAD (RFC 9350 §5.1).
   MetricType metric = 1;
   // Unspecified uses the unique viable data plane; rejected if ambiguous.
   DataPlane data_plane = 2;
@@ -64,6 +73,9 @@ message DynamicPath {
   // Pola extension; no IETF counterpart.
   AddressFamily underlay_family = 3;
   repeated Waypoint waypoints = 4;
+  // IGP algorithm (RFC 9350 §4): 0 = default SPF, 128-255 = Flex-Algo.
+  // 1-127 are invalid.
+  uint32 algorithm = 5;
 }
 
 message ExplicitPath {
@@ -71,9 +83,9 @@ message ExplicitPath {
 }
 
 message CandidatePath {
-  // Zero means "not set" in proto3 and is normalized server-side to
-  // table.DefaultPreference (100) (RFC 9256 §2.7).
-  uint32 preference = 1;
+  // In requests, unset means the default Preference (100) (RFC 9256 §2.7).
+  // In responses, unset means the PCC did not report a preference.
+  optional uint32 preference = 1;
 
   oneof path {
     DynamicPath dynamic = 2;
@@ -99,7 +111,9 @@ message SRPolicy {
   // Only valid with the router ID form.
   AddressFamily endpoint_family = 18;
 
-  uint32 color = 6;
+  // In requests, required and must be non-zero (RFC 9256 §2.1).
+  // In responses, unset means the PCC did not report a color.
+  optional uint32 color = 6;
   string policy_name = 8;
 
   CandidatePath candidate_path = 19;
@@ -257,6 +271,12 @@ enum SessionInitiator {
   SESSION_INITIATOR_REMOTE = 2;
 }
 
+enum TransportAuth {
+  TRANSPORT_AUTH_UNSPECIFIED = 0;
+  TRANSPORT_AUTH_NONE = 1;
+  TRANSPORT_AUTH_TCP_MD5 = 2; // RFC 5440 section 10.2
+}
+
 // LSP-DB synchronization state defined by RFC 8231 and exposed by RFC 9826.
 enum LspDbSyncState {
   LSP_DB_SYNC_STATE_UNSPECIFIED = 0;
@@ -310,6 +330,7 @@ message Session {
   int64 established_at_unix_nano = 17; // Unix time in nanoseconds; 0 = not established.
   SessionStats stats = 18; // Populated only when include_stats is true.
   int64 uptime_nanos = 19; // Duration since session establishment in nanoseconds; 0 = not established.
+  TransportAuth transport_auth = 20;
   reserved "caps", "is_synced", "sr_policies";
 }
 
@@ -348,9 +369,17 @@ message LsSrv6SID {
   repeated MultiTopoID multi_topo_ids = 4;
 }
 
+message LsPrefixSID {
+  uint32 algorithm = 1;
+  uint32 index = 2;
+  uint32 flags = 3;
+}
+
 message LsPrefix {
   string prefix = 1;
-  optional uint32 sid_index = 2;
+  repeated LsPrefixSID sids = 3;
+  reserved 2;
+  reserved "sid_index";
 }
 
 enum MetricType {
@@ -359,6 +388,8 @@ enum MetricType {
   METRIC_TYPE_TE = 2;
   METRIC_TYPE_DELAY = 3;
   METRIC_TYPE_HOPCOUNT = 4;
+  // Minimum unidirectional link delay; Flex-Algo Metric-Type 1 (RFC 8570 §4.2).
+  METRIC_TYPE_MIN_DELAY = 5;
 }
 
 message Metric {
@@ -398,6 +429,45 @@ message LsLink {
   // Replaced by local, remote, adj_sids, and srv6_end_x_sids.
   reserved 6 to 9;
   reserved "local_router_id", "local_asn", "local_ip", "remote_router_id", "remote_asn", "remote_ip", "adj_sid", "srv6_end_x_sid";
+
+  // Administrative Group (RFC 5305 §3.1); absent and zero are indistinguishable.
+  uint32 admin_group = 10;
+  repeated uint32 extended_admin_group = 11;
+  repeated uint32 srlgs = 12;
+
+  // Application-Specific Link Attributes (RFC 9294).
+  repeated LsApplicationAttributes asla = 13;
+  bool asla_malformed = 14;
+}
+
+// One Application-Specific Link Attributes TLV (RFC 9294 §2).
+message LsApplicationAttributes {
+  // In standard_applications, bit 0 is the most significant bit of the
+  // first octet; bit 3 identifies Flex-Algo (RFC 9350 §12).
+  bytes standard_applications = 1;
+  bytes user_defined_applications = 2;
+  repeated uint32 affinity = 3;
+  repeated uint32 srlgs = 4;
+  optional uint32 te_metric = 5;
+  optional uint32 delay = 6;
+  optional uint32 min_delay = 7;
+  bool affinity_extended = 8;
+}
+
+// Flexible Algorithm Definition (RFC 9351 §3).
+message LsFlexAlgoDef {
+  uint32 algorithm = 1;
+  uint32 metric_type = 2;
+  bool metric_type_known = 3;
+  uint32 calc_type = 4;
+  uint32 priority = 5;
+  repeated uint32 exclude_any_affinity = 6;
+  repeated uint32 include_any_affinity = 7;
+  repeated uint32 include_all_affinity = 8;
+  bytes definition_flags = 9;
+  repeated uint32 exclude_srlg = 10;
+  // Reasons this definition is unsupported; empty when usable.
+  repeated string unsupported = 11;
 }
 
 message LsNode {
@@ -410,6 +480,9 @@ message LsNode {
   repeated LsLink links = 7;
   repeated LsPrefix prefixes = 8;
   repeated LsSrv6SID srv6_sids = 9;
+  // SR-Algorithm TLV (RFC 9085 §2.1.2).
+  repeated uint32 sr_algorithms = 10;
+  repeated LsFlexAlgoDef flex_algo_defs = 11;
 }
 
 message GetSessionListRequest {

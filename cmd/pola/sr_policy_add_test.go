@@ -15,12 +15,15 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v4"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	pb "github.com/nttcom/pola/api/pola/v1"
 	"github.com/nttcom/pola/pkg/server"
+	"github.com/nttcom/pola/pkg/table"
 )
 
 func newTestSRPolicyAddCmd(client pb.PCEServiceClient) *cobra.Command {
@@ -41,6 +44,9 @@ func TestReasonConstantsMatchServer(t *testing.T) {
 	assert.Equal(t, server.ReasonPCEPSessionNotSynced, reasonPCEPSessionNotSynced)
 	assert.Equal(t, server.ReasonPCEPSessionNotFound, reasonPCEPSessionNotFound)
 	assert.Equal(t, server.ReasonSIDValidationFailed, reasonSIDValidationFailed)
+	assert.Equal(t, server.ReasonFlexAlgoDefinitionNotFound, reasonFlexAlgoDefNotFound)
+	assert.Equal(t, server.ReasonFlexAlgoUnsupported, reasonFlexAlgoUnsupported)
+	assert.Equal(t, server.ReasonFlexAlgoNotParticipating, reasonFlexAlgoNotParticipating)
 }
 
 func TestTranslateCreateSRPolicyError(t *testing.T) {
@@ -69,6 +75,9 @@ func TestTranslateCreateSRPolicyError(t *testing.T) {
 		{"missing PCEP session gets a `pola session` hint", newErr(codes.NotFound, "PCEP_SESSION_NOT_FOUND", "no session with address 10.0.0.1 found"), "pola session"},
 		{"unreachable destination gets a topology hint", newErr(codes.FailedPrecondition, "DESTINATION_UNREACHABLE", "next node not found"), "no path exists"},
 		{"uncarried metric gets a metric hint", newErr(codes.FailedPrecondition, "METRIC_NOT_CARRIED", "metric METRIC_TYPE_TE not defined"), "not advertised"},
+		{"missing Flex-Algo definition gets a FAD hint", newErr(codes.FailedPrecondition, "FLEX_ALGO_DEFINITION_NOT_FOUND", "no Flex-Algo definition"), "Flex-Algo definition"},
+		{"unsupported Flex-Algo definition gets a hint", newErr(codes.FailedPrecondition, "FLEX_ALGO_UNSUPPORTED", "unsupported metric type"), "does not support"},
+		{"non-participating endpoint gets a hint", newErr(codes.FailedPrecondition, "FLEX_ALGO_NOT_PARTICIPATING", "does not participate"), "does not advertise participation"},
 		{"invalid argument gets no hint", newErr(codes.InvalidArgument, "INVALID_REQUEST", "ASN must not be zero"), ""},
 		{"a plain error passes through unchanged", assert.AnError, ""},
 	}
@@ -153,7 +162,7 @@ func TestNewSRPolicyAddCmd_RunE(t *testing.T) {
 		require.NoError(t, cmd.Flags().Set("file", filepath.Join(t.TempDir(), "missing.yaml")))
 		err := cmd.RunE(cmd, []string{})
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "failed to open file")
+		assert.Contains(t, err.Error(), "failed to read file")
 	})
 
 	t.Run("invalid YAML syntax", func(t *testing.T) {
@@ -165,7 +174,18 @@ func TestNewSRPolicyAddCmd_RunE(t *testing.T) {
 		require.NoError(t, cmd.Flags().Set("file", path))
 		err := cmd.RunE(cmd, []string{})
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "YAML syntax error")
+		assert.Contains(t, err.Error(), "failed to parse file")
+	})
+
+	t.Run("unknown key is rejected", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "policy.yaml")
+		require.NoError(t, os.WriteFile(path, []byte("srPolicy:\n  colour: 100\n"), 0o600))
+
+		cmd := newTestSRPolicyAddCmd(nil)
+		require.NoError(t, cmd.Flags().Set("file", path))
+		err := cmd.RunE(cmd, []string{})
+		require.ErrorContains(t, err, "field colour not found")
 	})
 
 	t.Run("success delegates to addSRPolicy", func(t *testing.T) {
@@ -324,7 +344,7 @@ func TestBuildCreateSRPolicyRequest(t *testing.T) {
 			Color:           100,
 			Name:            testPolicyName,
 			CandidatePath: candidatePath{
-				Preference: 200,
+				Preference: proto.Uint32(200),
 				Explicit: &explicitPath{SegmentList: []segment{
 					{SID: "16003", LocalAddr: testPeerAddr1, RemoteAddr: testPeerAddr2, SIDStructure: "32,16,0,80"},
 				}},
@@ -338,10 +358,10 @@ func TestBuildCreateSRPolicyRequest(t *testing.T) {
 			PeerAddr:   netip.MustParseAddr(testPeerAddr1).AsSlice(),
 			Headend:    netip.MustParseAddr(testPeerAddr1).AsSlice(),
 			Endpoint:   netip.MustParseAddr(testPeerAddr2).AsSlice(),
-			Color:      100,
+			Color:      new(uint32(100)),
 			PolicyName: testPolicyName,
 			CandidatePath: &pb.CandidatePath{
-				Preference: 200,
+				Preference: proto.Uint32(200),
 				Path: &pb.CandidatePath_Explicit{Explicit: &pb.ExplicitPath{
 					SegmentList: []*pb.Segment{{Sid: "16003", LocalAddr: testPeerAddr1, RemoteAddr: testPeerAddr2, SidStructure: "32,16,0,80"}},
 				}},
@@ -376,7 +396,7 @@ func TestBuildCreateSRPolicyRequest(t *testing.T) {
 			PeerAddr:         netip.MustParseAddr(testPeerAddr1).AsSlice(),
 			HeadendRouterId:  testRouterID1,
 			EndpointRouterId: testRouterID2,
-			Color:            100,
+			Color:            new(uint32(100)),
 			PolicyName:       testPolicyName,
 			CandidatePath: &pb.CandidatePath{
 				Path: &pb.CandidatePath_Dynamic{Dynamic: &pb.DynamicPath{
@@ -386,6 +406,49 @@ func TestBuildCreateSRPolicyRequest(t *testing.T) {
 			},
 		}
 		assert.Equal(t, want, req.GetSrPolicy())
+	})
+
+	t.Run("dynamic path with a Flex-Algo algorithm omits metric", func(t *testing.T) {
+		t.Parallel()
+
+		algo := uint32(128)
+		p := srPolicy{
+			PCEPSessionAddr:  netip.MustParseAddr(testPeerAddr1),
+			HeadendRouterID:  testRouterID1,
+			EndpointRouterID: testRouterID2,
+			Name:             testPolicyName,
+			Color:            100,
+			CandidatePath: candidatePath{
+				Dynamic: &dynamicPath{Algorithm: &algo},
+			},
+		}
+
+		req, err := buildCreateSRPolicyRequest(inputFormat{ASN: 65000, SRPolicy: p}, false)
+		require.NoError(t, err)
+
+		dyn := req.GetSrPolicy().GetCandidatePath().GetDynamic()
+		require.NotNil(t, dyn)
+		assert.Equal(t, uint32(128), dyn.GetAlgorithm())
+		assert.Equal(t, pb.MetricType_METRIC_TYPE_UNSPECIFIED, dyn.GetMetric())
+	})
+
+	t.Run("a Flex-Algo algorithm together with a metric is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		algo := uint32(128)
+		p := srPolicy{
+			PCEPSessionAddr:  netip.MustParseAddr(testPeerAddr1),
+			HeadendRouterID:  testRouterID1,
+			EndpointRouterID: testRouterID2,
+			Color:            100,
+			CandidatePath: candidatePath{
+				Dynamic: &dynamicPath{Metric: metricTypeIGP, Algorithm: &algo},
+			},
+		}
+
+		_, err := buildCreateSRPolicyRequest(inputFormat{ASN: 65000, SRPolicy: p}, false)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "must not be set when algorithm selects a Flex-Algorithm")
 	})
 
 	t.Run("dynamic path with underlayFamily=ipv6 and dataPlane=srv6", func(t *testing.T) {
@@ -441,6 +504,22 @@ func TestBuildCreateSRPolicyRequest(t *testing.T) {
 
 		_, err := buildCreateSRPolicyRequest(inputFormat{ASN: 65000, SRPolicy: p}, false)
 		require.Error(t, err)
+	})
+
+	t.Run("invalid dataPlane in explicit segment is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		p := srPolicy{
+			PCEPSessionAddr:  netip.MustParseAddr(testPeerAddr1),
+			HeadendRouterID:  testRouterID1,
+			EndpointRouterID: testRouterID2,
+			Color:            100,
+			CandidatePath:    candidatePath{Explicit: &explicitPath{SegmentList: []segment{{SID: "16003", DataPlane: "srv7"}}}},
+		}
+
+		_, err := buildCreateSRPolicyRequest(inputFormat{ASN: 65000, SRPolicy: p}, false)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "dataPlane")
 	})
 
 	t.Run("invalid underlayFamily is rejected", func(t *testing.T) {
@@ -599,24 +678,122 @@ func TestToPBSegment(t *testing.T) {
 	t.Parallel()
 
 	localIfaceID, remoteIfaceID := uint32(5), uint32(6)
-	got := toPBSegment(segment{
-		SID:               "16003",
-		LocalAddr:         testPeerAddr1,
-		RemoteAddr:        testPeerAddr2,
-		SIDStructure:      "32,16,0,80",
-		LocalInterfaceID:  &localIfaceID,
-		RemoteInterfaceID: &remoteIfaceID,
+
+	tests := []struct {
+		name string
+		in   segment
+		want *pb.Segment
+	}{
+		{
+			name: "SRv6 with every field",
+			in: segment{
+				SID:               "2001:db8:1005::",
+				LocalAddr:         "2001:db8::5",
+				RemoteAddr:        "2001:db8::6",
+				SIDStructure:      "32,16,0,80",
+				LocalInterfaceID:  &localIfaceID,
+				RemoteInterfaceID: &remoteIfaceID,
+				Behavior:          table.BehaviorUN,
+			},
+			want: &pb.Segment{
+				Sid:           "2001:db8:1005::",
+				LocalAddr:     "2001:db8::5",
+				RemoteAddr:    "2001:db8::6",
+				SidStructure:  "32,16,0,80",
+				LocalIfaceId:  &localIfaceID,
+				RemoteIfaceId: &remoteIfaceID,
+				Behavior:      uint32(table.BehaviorUN),
+			},
+		},
+		{
+			name: "SR-MPLS with SID absent",
+			in:   segment{LocalAddr: testPeerAddr1, RemoteAddr: testPeerAddr2, SIDAbsent: true, DataPlane: "sr-mpls"},
+			want: &pb.Segment{
+				LocalAddr: testPeerAddr1, RemoteAddr: testPeerAddr2, SidAbsent: true,
+				DataPlane: pb.DataPlane_DATA_PLANE_SR_MPLS,
+			},
+		},
+		{
+			name: "SRv6 with SID absent",
+			in:   segment{LocalAddr: "2001:db8::5", SIDAbsent: true, DataPlane: "srv6"},
+			want: &pb.Segment{LocalAddr: "2001:db8::5", SidAbsent: true, DataPlane: pb.DataPlane_DATA_PLANE_SRV6},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := toPBSegment(tt.in)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+
+	t.Run("invalid dataPlane", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := toPBSegment(segment{SID: "16003", DataPlane: "mpls"})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "dataPlane")
+	})
+}
+
+func TestCandidatePathPreferencePresence(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		yaml string
+		want *uint32
+	}{
+		"omitted":   {yaml: "explicit:\n  segmentList:\n    - sid: \"16003\"\n", want: nil},
+		"explicit0": {yaml: "preference: 0\nexplicit:\n  segmentList:\n    - sid: \"16003\"\n", want: proto.Uint32(0)},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var cp candidatePath
+			require.NoError(t, yaml.Load([]byte(tt.yaml), &cp))
+
+			got, err := buildPBCandidatePath(cp)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got.Preference)
+		})
+	}
+}
+
+func TestSegmentYAMLKeys(t *testing.T) {
+	t.Parallel()
+
+	t.Run("behavior and sidAbsent", func(t *testing.T) {
+		t.Parallel()
+
+		// 0x0030 is uN (End with NEXT-CSID, RFC 9800).
+		require.Equal(t, uint16(0x0030), table.BehaviorUN)
+
+		var got explicitPath
+		require.NoError(t, yaml.Load([]byte("segmentList:\n"+
+			"  - sid: \"2001:db8:1005::\"\n"+
+			"    behavior: 0x0030\n"+
+			"  - localAddr: 192.0.2.3\n"+
+			"    sidAbsent: true\n"+
+			"    dataPlane: sr-mpls\n"), &got))
+
+		require.Len(t, got.SegmentList, 2)
+		assert.Equal(t, table.BehaviorUN, got.SegmentList[0].Behavior)
+		assert.False(t, got.SegmentList[0].SIDAbsent)
+		assert.Empty(t, got.SegmentList[1].SID)
+		assert.True(t, got.SegmentList[1].SIDAbsent)
+		assert.Equal(t, "sr-mpls", got.SegmentList[1].DataPlane)
 	})
 
-	want := &pb.Segment{
-		Sid:           "16003",
-		LocalAddr:     testPeerAddr1,
-		RemoteAddr:    testPeerAddr2,
-		SidStructure:  "32,16,0,80",
-		LocalIfaceId:  &localIfaceID,
-		RemoteIfaceId: &remoteIfaceID,
-	}
-	assert.Equal(t, want, got)
+	t.Run("behavior beyond 16 bits is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		var got explicitPath
+		require.Error(t, yaml.Load([]byte("segmentList:\n  - sid: \"2001:db8:1005::\"\n    behavior: 65536\n"), &got))
+	})
 }
 
 func TestParseAddressFamily(t *testing.T) {
@@ -691,6 +868,7 @@ func TestParseMetric(t *testing.T) {
 		{metricTypeDelay, metricTypeDelay, pb.MetricType_METRIC_TYPE_DELAY},
 		{"te", "te", pb.MetricType_METRIC_TYPE_TE},
 		{metricTypeHopcount, metricTypeHopcount, pb.MetricType_METRIC_TYPE_HOPCOUNT},
+		{metricTypeMinDelay, metricTypeMinDelay, pb.MetricType_METRIC_TYPE_MIN_DELAY},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

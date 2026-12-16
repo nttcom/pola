@@ -13,9 +13,9 @@ import (
 	"os"
 
 	"github.com/spf13/cobra"
+	"go.yaml.in/yaml/v4"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/status"
-	yaml "gopkg.in/yaml.v2"
 
 	pb "github.com/nttcom/pola/api/pola/v1"
 	"github.com/nttcom/pola/cmd/pola/grpc"
@@ -39,21 +39,9 @@ func newSRPolicyAddCmd(c *cli) *cobra.Command {
 				return errors.New("file path option \"-f filepath\" is mandatory")
 			}
 
-			//nolint:gosec // path is provided by the operator.
-			f, err := os.Open(filepath)
+			inputData, err := readInputFile(filepath)
 			if err != nil {
-				return fmt.Errorf("failed to open file \"%s\": %w", filepath, err)
-			}
-			defer func() {
-				if err := f.Close(); err != nil {
-					//nolint:errcheck // best-effort warning; no fallback if stderr fails
-					fmt.Fprintf(cmd.ErrOrStderr(), "warning: failed to close file \"%s\": %v\n", filepath, err)
-				}
-			}()
-
-			inputData := inputFormat{}
-			if err := yaml.NewDecoder(f).Decode(&inputData); err != nil {
-				return fmt.Errorf("YAML syntax error in file \"%s\": %w", filepath, err)
+				return err
 			}
 
 			if err := addSRPolicy(cmd.OutOrStdout(), cmd.ErrOrStderr(), inputData, c.jsonFmt, noSIDValidateFlag, c.client); err != nil {
@@ -77,9 +65,17 @@ type segment struct {
 	SIDStructure      string  `yaml:"sidStructure"`
 	LocalInterfaceID  *uint32 `yaml:"localInterfaceId"`
 	RemoteInterfaceID *uint32 `yaml:"remoteInterfaceId"`
+	Behavior          uint16  `yaml:"behavior"`
+	SIDAbsent         bool    `yaml:"sidAbsent"`
+	DataPlane         string  `yaml:"dataPlane"`
 }
 
-func toPBSegment(s segment) *pb.Segment {
+func toPBSegment(s segment) (*pb.Segment, error) {
+	dataPlane, err := parseDataPlane(s.DataPlane)
+	if err != nil {
+		return nil, err
+	}
+
 	return &pb.Segment{
 		Sid:           s.SID,
 		LocalAddr:     s.LocalAddr,
@@ -87,7 +83,10 @@ func toPBSegment(s segment) *pb.Segment {
 		SidStructure:  s.SIDStructure,
 		LocalIfaceId:  s.LocalInterfaceID,
 		RemoteIfaceId: s.RemoteInterfaceID,
-	}
+		Behavior:      uint32(s.Behavior),
+		SidAbsent:     s.SIDAbsent,
+		DataPlane:     dataPlane,
+	}, nil
 }
 
 type waypoint struct {
@@ -97,6 +96,7 @@ type waypoint struct {
 
 type dynamicPath struct {
 	Metric         string     `yaml:"metric"`
+	Algorithm      *uint32    `yaml:"algorithm"`
 	DataPlane      string     `yaml:"dataPlane"`
 	UnderlayFamily string     `yaml:"underlayFamily"`
 	Waypoints      []waypoint `yaml:"waypoints"`
@@ -107,7 +107,7 @@ type explicitPath struct {
 }
 
 type candidatePath struct {
-	Preference uint32        `yaml:"preference"`
+	Preference *uint32       `yaml:"preference"`
 	Dynamic    *dynamicPath  `yaml:"dynamic"`
 	Explicit   *explicitPath `yaml:"explicit"`
 }
@@ -133,12 +133,30 @@ type inputFormat struct {
 	ASN      uint32   `yaml:"asn"`
 }
 
+func readInputFile(path string) (inputFormat, error) {
+	//nolint:gosec // path is provided by the operator.
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return inputFormat{}, fmt.Errorf("failed to read file %q: %w", path, err)
+	}
+
+	var in inputFormat
+	if err := yaml.Load(data, &in, yaml.WithKnownFields()); err != nil {
+		return inputFormat{}, fmt.Errorf("failed to parse file %q: %w", path, err)
+	}
+
+	return in, nil
+}
+
 const (
 	metricTypeIGP      = "igp"
 	metricTypeDelay    = "delay"
 	metricTypeTE       = "te"
 	metricTypeHopcount = "hopcount"
+	metricTypeMinDelay = "min-delay"
 )
+
+const flexAlgoMin = 128
 
 const (
 	underlayFamilyIPv4 = "ipv4"
@@ -231,6 +249,12 @@ func translateCreateSRPolicyError(err error) error {
 			return fmt.Errorf("%s\n  hint: no path exists to the destination in the current topology", msg)
 		case reasonMetricNotCarried:
 			return fmt.Errorf("%s\n  hint: the requested metric type is not advertised on this topology", msg)
+		case reasonFlexAlgoDefNotFound:
+			return fmt.Errorf("%s\n  hint: no router advertises a Flex-Algo definition for this algorithm; check 'pola ted'", msg)
+		case reasonFlexAlgoUnsupported:
+			return fmt.Errorf("%s\n  hint: the Flex-Algo definition uses a metric or calculation type Pola does not support", msg)
+		case reasonFlexAlgoNotParticipating:
+			return fmt.Errorf("%s\n  hint: the headend or endpoint does not advertise participation in this algorithm", msg)
 		}
 	}
 
@@ -260,7 +284,12 @@ const sampleInput = "asn: 65000\n" +
 	"  color: 100\n" +
 	"  candidatePath:\n" +
 	"    dynamic:\n" +
-	"      metric: igp\n"
+	"      metric: igp\n\n" +
+	"or, to compute a Flex-Algo path, set algorithm instead of metric\n" +
+	"(the metric is determined by the Flex-Algo definition):\n\n" +
+	"  candidatePath:\n" +
+	"    dynamic:\n" +
+	"      algorithm: 128\n"
 
 func invalidInputError() error {
 	return fmt.Errorf("invalid input, example below:\n\n%s", sampleInput)
@@ -283,7 +312,7 @@ func buildCreateSRPolicyRequest(input inputFormat, noSIDValidate bool) (*pb.Crea
 
 	srPolicy := &pb.SRPolicy{
 		PeerAddr:      input.SRPolicy.PCEPSessionAddr.AsSlice(),
-		Color:         input.SRPolicy.Color,
+		Color:         new(input.SRPolicy.Color),
 		PolicyName:    input.SRPolicy.Name,
 		CandidatePath: candidatePath,
 	}
@@ -357,7 +386,12 @@ func buildPBCandidatePath(cp candidatePath) (*pb.CandidatePath, error) {
 
 		segmentList := make([]*pb.Segment, 0, len(cp.Explicit.SegmentList))
 		for _, s := range cp.Explicit.SegmentList {
-			segmentList = append(segmentList, toPBSegment(s))
+			pbSegment, err := toPBSegment(s)
+			if err != nil {
+				return nil, err
+			}
+
+			segmentList = append(segmentList, pbSegment)
 		}
 
 		return &pb.CandidatePath{
@@ -370,13 +404,30 @@ func buildPBCandidatePath(cp candidatePath) (*pb.CandidatePath, error) {
 }
 
 func buildPBDynamicPath(d dynamicPath) (*pb.DynamicPath, error) {
-	if d.Metric == "" {
+	var algorithm uint32
+	if d.Algorithm != nil {
+		algorithm = *d.Algorithm
+	}
+
+	isFlexAlgo := algorithm >= flexAlgoMin
+
+	switch {
+	case isFlexAlgo && d.Metric != "":
+		return nil, errors.New("candidatePath.dynamic.metric must not be set when algorithm selects a Flex-Algorithm")
+	case !isFlexAlgo && d.Metric == "":
 		return nil, invalidInputError()
 	}
 
-	metric, err := parseMetric(d.Metric)
-	if err != nil {
-		return nil, err
+	var (
+		metric pb.MetricType
+		err    error
+	)
+
+	if d.Metric != "" {
+		metric, err = parseMetric(d.Metric)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	dataPlane, err := parseDataPlane(d.DataPlane)
@@ -402,6 +453,7 @@ func buildPBDynamicPath(d dynamicPath) (*pb.DynamicPath, error) {
 		DataPlane:      dataPlane,
 		UnderlayFamily: underlayFamily,
 		Waypoints:      waypoints,
+		Algorithm:      algorithm,
 	}, nil
 }
 
@@ -415,6 +467,8 @@ func parseMetric(metric string) (pb.MetricType, error) {
 		return pb.MetricType_METRIC_TYPE_TE, nil
 	case metricTypeHopcount:
 		return pb.MetricType_METRIC_TYPE_HOPCOUNT, nil
+	case metricTypeMinDelay:
+		return pb.MetricType_METRIC_TYPE_MIN_DELAY, nil
 	default:
 		return 0, errors.New("invalid input `metric`")
 	}

@@ -1,5 +1,7 @@
 {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://nttcom.github.io/pola/schemas/cli/policy.json",
+    "title": "pola sr-policy add input file",
     "type": "object",
     "properties": {
         "asn": {
@@ -39,15 +41,23 @@
                     "type": "object",
                     "properties": {
                         "preference": {
+                            "description": "Defaults to 100 when omitted.",
                             "type": "integer",
-                            "minimum": 1
+                            "minimum": 0,
+                            "maximum": 4294967295
                         },
                         "dynamic": {
                             "type": "object",
                             "properties": {
                                 "metric": {
                                     "type": "string",
-                                    "enum": ["igp", "te", "delay", "hopcount"]
+                                    "enum": ["igp", "te", "delay", "min-delay", "hopcount"]
+                                },
+                                "algorithm": {
+                                    "description": "IGP algorithm (RFC 9350 §4). 0 = default SPF; 128-255 = Flex-Algo.",
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 255
                                 },
                                 "dataPlane": {
                                     "type": "string",
@@ -74,8 +84,20 @@
                                     }
                                 }
                             },
-                            "required": ["metric"],
-                            "additionalProperties": false
+                            "additionalProperties": false,
+                            "oneOf": [
+                                {
+                                    "title": "Default SPF algorithm: metric is required",
+                                    "properties": { "algorithm": { "const": 0 } },
+                                    "required": ["metric"]
+                                },
+                                {
+                                    "title": "Flexible Algorithm: the metric comes from the FAD",
+                                    "properties": { "algorithm": { "minimum": 128, "maximum": 255 } },
+                                    "required": ["algorithm"],
+                                    "not": { "required": ["metric"] }
+                                }
+                            ]
                         },
                         "explicit": {
                             "type": "object",
@@ -99,7 +121,7 @@
                     "additionalProperties": false
                 }
             },
-            "required": ["pcepSessionAddr", "name", "color", "candidatePath"],
+            "required": ["pcepSessionAddr", "color", "candidatePath"],
             "additionalProperties": false,
             "oneOf": [
                 {

@@ -182,7 +182,7 @@ func TestNewSRPolicy(t *testing.T) {
 	srcAddr := netip.MustParseAddr("10.0.0.1")
 	dstAddr := netip.MustParseAddr("10.0.0.2")
 
-	p := table.NewSRPolicy(1, "policy1", segList, srcAddr, dstAddr, 100, 200, 1, table.PolicyUp)
+	p := table.NewSRPolicy(1, "policy1", segList, srcAddr, dstAddr, new(uint32(100)), new(uint32(200)), 1, table.PolicyUp)
 
 	want := &table.SRPolicy{
 		PlspID:        1,
@@ -190,8 +190,8 @@ func TestNewSRPolicy(t *testing.T) {
 		SegmentList:   segList,
 		Headend:       srcAddr,
 		Endpoint:      dstAddr,
-		Color:         100,
-		CandidatePath: table.CandidatePath{Preference: 200},
+		Color:         new(uint32(100)),
+		CandidatePath: table.CandidatePath{Preference: new(uint32(200))},
 		LSPID:         1,
 		State:         table.PolicyUp,
 	}
@@ -202,8 +202,6 @@ func TestSRPolicyUpdate(t *testing.T) {
 	t.Parallel()
 
 	name := "renamed"
-	color := uint32(300)
-	preference := uint32(400)
 	newSegList := []table.Segment{table.NewSegmentSRMPLS(16002)}
 
 	tests := []struct {
@@ -214,19 +212,19 @@ func TestSRPolicyUpdate(t *testing.T) {
 		{
 			name: "state and LSPID always applied, optional fields left unset when nil",
 			diff: table.PolicyDiff{State: table.PolicyDown, LSPID: 5},
-			want: table.SRPolicy{Name: "original", Color: 100, CandidatePath: table.CandidatePath{Preference: 200}, LSPID: 5, State: table.PolicyDown, SegmentList: []table.Segment{table.NewSegmentSRMPLS(16001)}},
+			want: table.SRPolicy{Name: "original", Color: new(uint32(100)), CandidatePath: table.CandidatePath{Preference: new(uint32(200))}, LSPID: 5, State: table.PolicyDown, SegmentList: []table.Segment{table.NewSegmentSRMPLS(16001)}},
 		},
 		{
 			name: "optional fields applied when set",
-			diff: table.PolicyDiff{Name: &name, Color: &color, Preference: &preference, SegmentList: newSegList, State: table.PolicyUp, LSPID: 6},
-			want: table.SRPolicy{Name: name, Color: color, CandidatePath: table.CandidatePath{Preference: preference}, LSPID: 6, State: table.PolicyUp, SegmentList: newSegList},
+			diff: table.PolicyDiff{Name: &name, SegmentList: newSegList, State: table.PolicyUp, LSPID: 6},
+			want: table.SRPolicy{Name: name, Color: new(uint32(100)), CandidatePath: table.CandidatePath{Preference: new(uint32(200))}, LSPID: 6, State: table.PolicyUp, SegmentList: newSegList},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			p := &table.SRPolicy{Name: "original", Color: 100, CandidatePath: table.CandidatePath{Preference: 200}, SegmentList: []table.Segment{table.NewSegmentSRMPLS(16001)}}
+			p := &table.SRPolicy{Name: "original", Color: new(uint32(100)), CandidatePath: table.CandidatePath{Preference: new(uint32(200))}, SegmentList: []table.Segment{table.NewSegmentSRMPLS(16001)}}
 			p.Update(tt.diff)
 			assert.Equal(t, tt.want, *p)
 		})
@@ -329,6 +327,10 @@ func TestBehaviorToString(t *testing.T) {
 	}{
 		{"Reserved", table.BehaviorReserved, "RESERVED"},
 		{"End", table.BehaviorEND, "END"},
+		{"End with PSP & USP", table.BehaviorENDPSPUSP, "END"},
+		{"End with USD", table.BehaviorENDUSDFirst, "END"},
+		{"End with PSP, USP & USD", table.BehaviorENDUSDLast, "END"},
+		{"End.DT6", 0x0012, "UNKNOWN"},
 		{"End.X", table.BehaviorENDX, "ENDX"},
 		{"uN", table.BehaviorUN, "UN"},
 		{"uA", table.BehaviorUA, "UA"},
@@ -460,6 +462,35 @@ func TestIsUSidBehavior(t *testing.T) {
 	}
 }
 
+func TestIsAdjacencyBehavior(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		behavior uint16
+		want     bool
+	}{
+		{"End", table.BehaviorEND, false},
+		{"End.X", table.BehaviorENDX, true},
+		{"End.X range end", table.BehaviorENDXPSPUSP, true},
+		{"End.X USD range start", table.BehaviorENDXUSDFirst, true},
+		{"End.X USD range end", table.BehaviorENDXUSDLast, true},
+		{"just above End.X USD range", table.BehaviorENDXUSDLast + 1, false},
+		{"just below uA range", table.BehaviorUAFirst - 1, false},
+		{"uA range start", table.BehaviorUAFirst, true},
+		{"uA behavior", table.BehaviorUA, true},
+		{"uA range end", table.BehaviorUALast, true},
+		{"just above uA range", table.BehaviorUALast + 1, false},
+		{"uN behavior", table.BehaviorUN, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, table.IsAdjacencyBehavior(tt.behavior))
+		})
+	}
+}
+
 func TestSIDStructure_Validate(t *testing.T) {
 	t.Parallel()
 
@@ -483,110 +514,6 @@ func TestSIDStructure_Validate(t *testing.T) {
 			}
 
 			assert.NoError(t, err)
-		})
-	}
-}
-
-func TestNewSegmentSRv6WithNodeInfo(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name    string
-		node    *table.LsNode
-		want    table.SegmentSRv6
-		wantErr bool
-	}{
-		{
-			name: "End SID copies structure and clears USid",
-			node: &table.LsNode{
-				SRv6SIDs: []*table.LsSrv6SID{
-					{
-						Sids:             []string{testSRv6Addr},
-						SIDStructure:     &table.SIDStructure{LocalBlock: 32, LocalNode: 16, LocalFunc: 16, LocalArg: 0},
-						EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND},
-					},
-				},
-			},
-			want: table.SegmentSRv6{
-				Sid:       table.SRv6SID(netip.MustParseAddr("2001:db8::1")),
-				LocalAddr: netip.MustParseAddr(testSRv6Addr),
-				Behavior:  table.BehaviorEND,
-				Structure: &table.SIDStructure{LocalBlock: 32, LocalNode: 16, LocalFunc: 16},
-				USid:      false,
-			},
-		},
-		{
-			name: "uN behavior sets USid",
-			node: &table.LsNode{
-				SRv6SIDs: []*table.LsSrv6SID{
-					{
-						Sids:             []string{"fcbb:bb00:0100::"},
-						SIDStructure:     &table.SIDStructure{LocalBlock: 32, LocalNode: 16},
-						EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorUN},
-					},
-				},
-			},
-			want: table.SegmentSRv6{
-				Sid:       table.SRv6SID(netip.MustParseAddr("2001:db8::1")),
-				LocalAddr: netip.MustParseAddr("fcbb:bb00:0100::"),
-				Behavior:  table.BehaviorUN,
-				Structure: &table.SIDStructure{LocalBlock: 32, LocalNode: 16},
-				USid:      true,
-			},
-		},
-		{
-			name: "entries with empty Sids are skipped",
-			node: &table.LsNode{
-				SRv6SIDs: []*table.LsSrv6SID{
-					{Sids: []string{}},
-					{Sids: []string{testSRv6Addr}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND}},
-				},
-			},
-			want: table.SegmentSRv6{
-				Sid:       table.SRv6SID(netip.MustParseAddr("2001:db8::1")),
-				LocalAddr: netip.MustParseAddr(testSRv6Addr),
-				Behavior:  table.BehaviorEND,
-			},
-		},
-		{
-			name: "nil entries are skipped",
-			node: &table.LsNode{
-				SRv6SIDs: []*table.LsSrv6SID{
-					nil,
-					{Sids: []string{testSRv6Addr}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND}},
-				},
-			},
-			want: table.SegmentSRv6{
-				Sid:       table.SRv6SID(netip.MustParseAddr("2001:db8::1")),
-				LocalAddr: netip.MustParseAddr(testSRv6Addr),
-				Behavior:  table.BehaviorEND,
-			},
-		},
-		{
-			name: "invalid local SID address",
-			node: &table.LsNode{
-				SRv6SIDs: []*table.LsSrv6SID{{Sids: []string{testInvalidAddr}}},
-			},
-			wantErr: true,
-		},
-		{
-			name:    "no SRv6 SIDs advertised",
-			node:    &table.LsNode{},
-			wantErr: true,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			got, err := table.NewSegmentSRv6WithNodeInfo(table.SRv6SID(netip.MustParseAddr("2001:db8::1")), tt.node)
-			if tt.wantErr {
-				assert.Error(t, err)
-				return
-			}
-
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
 		})
 	}
 }

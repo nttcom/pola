@@ -325,6 +325,7 @@ type Session struct {
 	LocalCapabilities []Capability    `json:"LocalCapabilities"`
 	PeerCapabilities  []Capability    `json:"PeerCapabilities"`
 	Initiator         string          `json:"Initiator"`
+	TransportAuth     string          `json:"TransportAuth"`
 	SyncState         string          `json:"SyncState"`
 	CreatedAt         time.Time       `json:"CreatedAt"`
 	EstablishedAt     time.Time       `json:"EstablishedAt"`
@@ -441,6 +442,7 @@ func sessionFromPB(pbss *pb.Session) (Session, error) {
 	}
 
 	ss.Initiator = initiatorFromPB(pbss.GetInitiator())
+	ss.TransportAuth = transportAuthFromPB(pbss.GetTransportAuth())
 
 	ss.SyncState = syncStateFromPB(pbss.GetSyncState())
 	if n := pbss.GetCreatedAtUnixNano(); n != 0 {
@@ -459,7 +461,17 @@ func sessionFromPB(pbss *pb.Session) (Session, error) {
 	return ss, nil
 }
 
-// initiatorFromPB converts a gRPC SessionInitiator to its CLI/JSON display value.
+func transportAuthFromPB(auth pb.TransportAuth) string {
+	switch auth {
+	case pb.TransportAuth_TRANSPORT_AUTH_NONE:
+		return "none"
+	case pb.TransportAuth_TRANSPORT_AUTH_TCP_MD5:
+		return "tcp-md5"
+	default:
+		return unknownDisplayValue
+	}
+}
+
 func initiatorFromPB(initiator pb.SessionInitiator) string {
 	switch initiator {
 	case pb.SessionInitiator_SESSION_INITIATOR_LOCAL:
@@ -471,7 +483,6 @@ func initiatorFromPB(initiator pb.SessionInitiator) string {
 	}
 }
 
-// sessionStateFromPB converts a gRPC SessionState to its CLI/JSON display value.
 func sessionStateFromPB(state pb.SessionState) string {
 	switch state {
 	case pb.SessionState_SESSION_STATE_UP:
@@ -649,7 +660,7 @@ func convertSRPolicy(p *pb.SRPolicy) (table.SRPolicy, error) {
 		Endpoint:         endpoint,
 		HeadendRouterID:  p.GetHeadendRouterId(),
 		EndpointRouterID: p.GetEndpointRouterId(),
-		Color:            p.GetColor(),
+		Color:            p.Color,
 		CandidatePath:    candidatePath,
 		LSPID:            lspID,
 		State:            policyStateFromPB(p.GetState()),
@@ -670,15 +681,24 @@ func waypointsFromPB(pbWaypoints []*pb.Waypoint) []table.Waypoint {
 }
 
 func candidatePathFromPB(cp *pb.CandidatePath) (table.CandidatePath, error) {
-	tableCP := table.CandidatePath{Preference: cp.GetPreference()}
+	var tableCP table.CandidatePath
+	if cp != nil {
+		tableCP.Preference = cp.Preference
+	}
 
 	switch v := cp.GetPath().(type) {
 	case *pb.CandidatePath_Dynamic:
+		algo, err := safecast.Uint8(v.Dynamic.GetAlgorithm(), "Dynamic path algorithm")
+		if err != nil {
+			return table.CandidatePath{}, err
+		}
+
 		tableCP.Dynamic = &table.DynamicPath{
 			Metric: metricTypeFromPB(v.Dynamic.GetMetric()),
 			Plane: table.Plane{
 				Family:    fromPBAddressFamily(v.Dynamic.GetUnderlayFamily()),
 				DataPlane: fromPBDataPlane(v.Dynamic.GetDataPlane()),
+				Algorithm: table.Algorithm(algo),
 			},
 			Waypoints: waypointsFromPB(v.Dynamic.GetWaypoints()),
 		}
@@ -768,63 +788,110 @@ func metricTypeFromPB(metricType pb.MetricType) table.MetricType {
 		return table.DelayMetric
 	case pb.MetricType_METRIC_TYPE_HOPCOUNT:
 		return table.HopcountMetric
+	case pb.MetricType_METRIC_TYPE_MIN_DELAY:
+		return table.MinDelayMetric
 	default:
 		return table.UnspecifiedMetric
 	}
 }
 
 func segmentFromPB(s *pb.Segment) (table.Segment, error) {
-	seg, err := table.NewSegment(s.GetSid())
+	seg, err := parseSegmentSID(s)
 	if err != nil {
-		return nil, fmt.Errorf("parse segment SID %q: %w", s.GetSid(), err)
+		return nil, err
 	}
 
 	switch v := seg.(type) {
 	case table.SegmentSRv6:
-		v.LocalAddr, err = parseOptionalAddr("SRv6 local address", s.GetLocalAddr())
-		if err != nil {
-			return nil, err
-		}
-
-		v.RemoteAddr, err = parseOptionalAddr("SRv6 remote address", s.GetRemoteAddr())
-		if err != nil {
-			return nil, err
-		}
-
-		structure, err := table.ParseSIDStructure(s.GetSidStructure())
-		if err != nil {
-			return nil, fmt.Errorf("invalid SID structure for SID %q: %w", s.GetSid(), err)
-		}
-
-		v.Structure = structure
-
-		behavior, err := safecast.Uint16(s.GetBehavior(), "segment behavior")
-		if err != nil {
-			return nil, err
-		}
-
-		v.Behavior = behavior
-		v.LocalIfaceID, v.RemoteIfaceID = s.LocalIfaceId, s.RemoteIfaceId
-
-		return v, nil
+		return srv6SegmentFromPB(s, v)
 	case table.SegmentSRMPLS:
-		v.LocalAddr, err = parseOptionalAddr("SR-MPLS local address", s.GetLocalAddr())
-		if err != nil {
-			return nil, err
-		}
-
-		v.RemoteAddr, err = parseOptionalAddr("SR-MPLS remote address", s.GetRemoteAddr())
-		if err != nil {
-			return nil, err
-		}
-
-		v.SidAbsent = s.GetSidAbsent()
-		v.LocalIfaceID, v.RemoteIfaceID = s.LocalIfaceId, s.RemoteIfaceId
-
-		return v, nil
+		return srMPLSSegmentFromPB(s, v)
 	default:
 		return nil, fmt.Errorf("unsupported segment type for SID %q", s.GetSid())
 	}
+}
+
+// parseSegmentSID builds a segment from its SID or, for SID-absent
+// segments, from its data plane.
+func parseSegmentSID(s *pb.Segment) (table.Segment, error) {
+	if !s.GetSidAbsent() {
+		seg, err := table.NewSegment(s.GetSid())
+		if err != nil {
+			return nil, fmt.Errorf("parse segment SID %q: %w", s.GetSid(), err)
+		}
+
+		return seg, nil
+	}
+
+	switch s.GetDataPlane() {
+	case pb.DataPlane_DATA_PLANE_SR_MPLS:
+		return table.NewSIDAbsentSegmentSRMPLS(), nil
+	case pb.DataPlane_DATA_PLANE_SRV6:
+		return table.NewSIDAbsentSegmentSRv6(), nil
+	case pb.DataPlane_DATA_PLANE_UNSPECIFIED:
+		// Older daemons send SR-MPLS SID-absent segments as sid "0" without data_plane.
+		legacy, parseErr := table.NewSegment(s.GetSid())
+		if _, ok := legacy.(table.SegmentSRMPLS); parseErr != nil || !ok {
+			return nil, unsupportedSIDAbsentDataPlane(s)
+		}
+
+		return table.NewSIDAbsentSegmentSRMPLS(), nil
+	default:
+		return nil, unsupportedSIDAbsentDataPlane(s)
+	}
+}
+
+func unsupportedSIDAbsentDataPlane(s *pb.Segment) error {
+	return fmt.Errorf("segment without a SID has unsupported data plane %s", s.GetDataPlane())
+}
+
+func srv6SegmentFromPB(s *pb.Segment, v table.SegmentSRv6) (table.Segment, error) {
+	var err error
+
+	v.LocalAddr, err = parseOptionalAddr("SRv6 local address", s.GetLocalAddr())
+	if err != nil {
+		return nil, err
+	}
+
+	v.RemoteAddr, err = parseOptionalAddr("SRv6 remote address", s.GetRemoteAddr())
+	if err != nil {
+		return nil, err
+	}
+
+	structure, err := table.ParseSIDStructure(s.GetSidStructure())
+	if err != nil {
+		return nil, fmt.Errorf("invalid SID structure for SID %q: %w", s.GetSid(), err)
+	}
+
+	v.Structure = structure
+
+	behavior, err := safecast.Uint16(s.GetBehavior(), "segment behavior")
+	if err != nil {
+		return nil, err
+	}
+
+	v.Behavior = behavior
+	v.LocalIfaceID, v.RemoteIfaceID = s.LocalIfaceId, s.RemoteIfaceId
+
+	return v, nil
+}
+
+func srMPLSSegmentFromPB(s *pb.Segment, v table.SegmentSRMPLS) (table.Segment, error) {
+	var err error
+
+	v.LocalAddr, err = parseOptionalAddr("SR-MPLS local address", s.GetLocalAddr())
+	if err != nil {
+		return nil, err
+	}
+
+	v.RemoteAddr, err = parseOptionalAddr("SR-MPLS remote address", s.GetRemoteAddr())
+	if err != nil {
+		return nil, err
+	}
+
+	v.LocalIfaceID, v.RemoteIfaceID = s.LocalIfaceId, s.RemoteIfaceId
+
+	return v, nil
 }
 
 // parseOptionalAddr parses an IP address, treating an empty string as unset.
@@ -879,7 +946,9 @@ func GetTED(client pb.PCEServiceClient) (*table.LsTED, error) {
 		Nodes: make(map[string]*table.LsNode),
 	}
 
-	initializeLsNodes(ted, ret.GetNodes())
+	if err := initializeLsNodes(ted, ret.GetNodes()); err != nil {
+		return nil, err
+	}
 
 	for _, node := range ret.GetNodes() {
 		if err := addLsNode(ted, node); err != nil {
@@ -891,7 +960,7 @@ func GetTED(client pb.PCEServiceClient) (*table.LsTED, error) {
 }
 
 // initializeLsNodes initializes LsNodes in the LsTED table.
-func initializeLsNodes(ted *table.LsTED, nodes []*pb.LsNode) {
+func initializeLsNodes(ted *table.LsTED, nodes []*pb.LsNode) error {
 	for _, node := range nodes {
 		lsNode := table.NewLsNode(node.GetAsn(), node.GetRouterId())
 		lsNode.Hostname = node.GetHostname()
@@ -899,8 +968,72 @@ func initializeLsNodes(ted *table.LsTED, nodes []*pb.LsNode) {
 		lsNode.SrgbBegin = node.GetSrgbBegin()
 		lsNode.SrgbEnd = node.GetSrgbEnd()
 
+		for _, a := range node.GetSrAlgorithms() {
+			algo, err := safecast.Uint8(a, "SR algorithm")
+			if err != nil {
+				return err
+			}
+
+			lsNode.SRAlgorithms = append(lsNode.SRAlgorithms, table.Algorithm(algo))
+		}
+
+		defs, err := flexAlgoDefsFromPB(node.GetFlexAlgoDefs())
+		if err != nil {
+			return err
+		}
+
+		lsNode.FlexAlgoDefs = defs
+
 		ted.Nodes[lsNode.RouterID] = lsNode
 	}
+
+	return nil
+}
+
+func flexAlgoDefsFromPB(defs []*pb.LsFlexAlgoDef) (map[table.Algorithm]*table.FlexAlgoDefinition, error) {
+	if len(defs) == 0 {
+		return nil, nil
+	}
+
+	out := make(map[table.Algorithm]*table.FlexAlgoDefinition, len(defs))
+
+	for _, d := range defs {
+		algo, err := safecast.Uint8(d.GetAlgorithm(), "Flex-Algo algorithm")
+		if err != nil {
+			return nil, err
+		}
+
+		metricType, err := safecast.Uint8(d.GetMetricType(), "Flex-Algo metric type")
+		if err != nil {
+			return nil, err
+		}
+
+		calcType, err := safecast.Uint8(d.GetCalcType(), "Flex-Algo calculation type")
+		if err != nil {
+			return nil, err
+		}
+
+		priority, err := safecast.Uint8(d.GetPriority(), "Flex-Algo priority")
+		if err != nil {
+			return nil, err
+		}
+
+		out[table.Algorithm(algo)] = &table.FlexAlgoDefinition{
+			Algorithm:       table.Algorithm(algo),
+			MetricType:      metricType,
+			MetricTypeKnown: d.GetMetricTypeKnown(),
+			CalcType:        calcType,
+			Priority:        priority,
+			ExcludeAny:      table.Affinity(d.GetExcludeAnyAffinity()),
+			IncludeAny:      table.Affinity(d.GetIncludeAnyAffinity()),
+			IncludeAll:      table.Affinity(d.GetIncludeAllAffinity()),
+			ExcludeSRLG:     d.GetExcludeSrlg(),
+			Flags:           d.GetDefinitionFlags(),
+			Unsupported:     d.GetUnsupported(),
+		}
+	}
+
+	return out, nil
 }
 
 func addLsNode(ted *table.LsTED, node *pb.LsNode) error {
@@ -947,9 +1080,17 @@ func createLsPrefix(lsNode *table.LsNode, prefix *pb.LsPrefix) (*table.LsPrefix,
 		return nil, fmt.Errorf("parse prefix %q: %w", prefix.GetPrefix(), err)
 	}
 
-	if prefix.SidIndex != nil {
-		lsPrefix.SidIndex = prefix.GetSidIndex()
-		lsPrefix.HasSidIndex = true
+	for _, s := range prefix.GetSids() {
+		algo, err := safecast.Uint8(s.GetAlgorithm(), "Prefix-SID algorithm")
+		if err != nil {
+			return nil, err
+		}
+
+		lsPrefix.SIDs = append(lsPrefix.SIDs, table.PrefixSID{
+			Algorithm: table.Algorithm(algo),
+			Index:     s.GetIndex(),
+			Flags:     s.GetFlags(),
+		})
 	}
 
 	return lsPrefix, nil
@@ -995,6 +1136,28 @@ func createLsLink(localNode, remoteNode *table.LsNode, link *pb.LsLink) (*table.
 		}
 
 		lsLink.Srv6EndXSIDs = append(lsLink.Srv6EndXSIDs, srv6EndXSID)
+	}
+
+	lsLink.AdminGroup = link.GetAdminGroup()
+	lsLink.ExtendedAdminGroup = link.GetExtendedAdminGroup()
+	lsLink.SRLGs = link.GetSrlgs()
+	lsLink.ASLAMalformed = link.GetAslaMalformed()
+
+	for _, a := range link.GetAsla() {
+		lsLink.ASLA = append(lsLink.ASLA, &table.ASLA{
+			Applications: table.ApplicationMask{
+				Standard:    a.GetStandardApplications(),
+				UserDefined: a.GetUserDefinedApplications(),
+			},
+			Attributes: table.LinkAttributes{
+				Affinity:         a.GetAffinity(),
+				AffinityExtended: a.GetAffinityExtended(),
+				SRLGs:            a.GetSrlgs(),
+				TEMetric:         a.TeMetric,
+				Delay:            a.Delay,
+				MinDelay:         a.MinDelay,
+			},
+		})
 	}
 
 	return lsLink, nil
@@ -1044,6 +1207,8 @@ func createMetric(metricInfo *pb.Metric) (*table.Metric, error) {
 		return table.NewMetric(table.DelayMetric, metricInfo.GetValue()), nil
 	case pb.MetricType_METRIC_TYPE_HOPCOUNT:
 		return table.NewMetric(table.HopcountMetric, metricInfo.GetValue()), nil
+	case pb.MetricType_METRIC_TYPE_MIN_DELAY:
+		return table.NewMetric(table.MinDelayMetric, metricInfo.GetValue()), nil
 	default:
 		return nil, errors.New("unknown metric type")
 	}

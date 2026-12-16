@@ -430,13 +430,7 @@ func (m *CloseMessage) DecodeFromBytes(messageBody []uint8) error {
 // Serialize encodes the CloseMessage into bytes.
 func (m *CloseMessage) Serialize() ([]uint8, error) {
 	byteCloseObject := m.CloseObject.Serialize()
-
-	closeMessageLength, err := messageLength(byteCloseObject)
-	if err != nil {
-		return nil, err
-	}
-
-	closeHeader := NewCommonHeader(MessageTypeClose, closeMessageLength)
+	closeHeader := NewCommonHeader(MessageTypeClose, CommonHeaderLength+m.CloseObject.Len())
 	byteCloseHeader := closeHeader.Serialize()
 	byteCloseMessage := AppendByteSlices(byteCloseHeader, byteCloseObject)
 
@@ -722,8 +716,6 @@ func NewPCInitiateMessage(srpID uint32, srPolicy table.SRPolicy, opt ...Opt) (*P
 		return nil, err
 	}
 
-	// PLSP-ID is 0 on instantiation; the PCC assigns it (RFC 8281 §5.3.1).
-	m.LSPObject = NewLSPObject(srPolicy.Name, &srPolicy.Color, 0)
 	if m.EndpointsObject, err = NewEndpointsObject(srPolicy.Endpoint, srPolicy.Headend); err != nil {
 		return nil, err
 	}
@@ -732,7 +724,10 @@ func NewPCInitiateMessage(srpID uint32, srPolicy table.SRPolicy, opt ...Opt) (*P
 		return nil, err
 	}
 
-	preference := srPolicy.CandidatePath.Preference
+	color, preference, err := colorPreferenceToSend(srPolicy)
+	if err != nil {
+		return nil, err
+	}
 
 	switch opts.pccType {
 	case JuniperLegacy:
@@ -740,33 +735,70 @@ func NewPCInitiateMessage(srpID uint32, srPolicy table.SRPolicy, opt ...Opt) (*P
 			return nil, errors.New("JuniperLegacy encoding does not support IPv6 endpoints")
 		}
 
-		if m.AssociationObject, err = NewAssociationObject(srPolicy.Headend, srPolicy.Endpoint, srPolicy.Color, preference, VendorSpecific(opts.pccType), OriginatorASN(opts.originatorASN)); err != nil {
+		if m.AssociationObject, err = NewAssociationObject(srPolicy.Headend, srPolicy.Endpoint, color, preference, VendorSpecific(opts.pccType), OriginatorASN(opts.originatorASN)); err != nil {
 			return nil, err
 		}
 	case CiscoLegacy:
-		if m.VendorInformationObject, err = NewVendorInformationObject(CiscoLegacy, srPolicy.Color, preference); err != nil {
+		if m.VendorInformationObject, err = NewVendorInformationObject(CiscoLegacy, color, preference); err != nil {
 			return nil, err
 		}
 	case RFCCompliant:
-		if m.AssociationObject, err = NewAssociationObject(srPolicy.Headend, srPolicy.Endpoint, srPolicy.Color, preference, OriginatorASN(opts.originatorASN), OriginatorAddr(opts.originatorAddr)); err != nil {
-			return nil, err
+		if opts.srPolicyAssociation {
+			if m.AssociationObject, err = NewAssociationObject(srPolicy.Headend, srPolicy.Endpoint, color, preference, OriginatorASN(opts.originatorASN), OriginatorAddr(opts.originatorAddr)); err != nil {
+				return nil, err
+			}
 		}
 
-		if m.VendorInformationObject, err = NewVendorInformationObject(CiscoLegacy, srPolicy.Color, preference); err != nil {
+		if m.VendorInformationObject, err = NewVendorInformationObject(CiscoLegacy, color, preference); err != nil {
 			return nil, err
 		}
 	default:
 		return nil, errors.New("undefined pcc type")
 	}
 
+	// PLSP-ID is 0 on instantiation; the PCC assigns it (RFC 8281 §5.3.1).
+	m.LSPObject = NewLSPObject(srPolicy.Name, colorTLVValue(color, opts, m.AssociationObject), 0)
+
 	return m, nil
 }
 
-// NewPCInitiateDeleteMessage creates a PCInitiateMessage that removes the LSP
-// identified by srPolicy.PlspID, flagged by the SRP R flag (RFC 8281 §5.2).
-// Deletion carries only the SRP and LSP objects, so srPolicy's endpoints and
-// vendor-specific attributes are not encoded; its segment list is still read to
-// derive the PATH-SETUP-TYPE TLV.
+func colorPreferenceToSend(srPolicy table.SRPolicy) (color, preference uint32, err error) {
+	if srPolicy.Color == nil {
+		return 0, 0, errors.New("SR Policy color is not set")
+	}
+
+	if srPolicy.CandidatePath.Preference == nil {
+		return 0, 0, errors.New("candidate path preference is not set")
+	}
+
+	return *srPolicy.Color, *srPolicy.CandidatePath.Preference, nil
+}
+
+// colorTLVValue returns the COLOR TLV value, or nil when RFC 9863 §2
+// requires omission. Pola sends it only when both peers advertise color
+// capability and no SR Policy Association is present. The SR-path
+// restriction applies to all SR paths, including legacy encodings.
+func colorTLVValue(color uint32, opts optParams, assoc *AssociationObject) *uint32 {
+	local := opts.localCapabilities
+	if local == nil {
+		local = DefaultCapabilities()
+	}
+
+	switch {
+	case !opts.peerColorCapability, !HasColorCapability(local):
+		return nil
+	case AdvertisesSRPolicyAssociation(local):
+		return nil
+	case assoc != nil && assoc.AssocType == AssocTypeSRPolicyAssociation:
+		return nil
+	}
+
+	return &color
+}
+
+// NewPCInitiateDeleteMessage creates a PCInitiateMessage that deletes the LSP
+// identified by srPolicy.PlspID (RFC 8281 §5.2). The segment list is used
+// only to derive the PATH-SETUP-TYPE TLV.
 func NewPCInitiateDeleteMessage(srpID uint32, srPolicy table.SRPolicy) (*PCInitiateMessage, error) {
 	srpObject, err := NewSrpObject(srPolicy.SegmentList, srpID, true)
 	if err != nil {
@@ -775,7 +807,7 @@ func NewPCInitiateDeleteMessage(srpID uint32, srPolicy table.SRPolicy) (*PCIniti
 
 	return &PCInitiateMessage{
 		SrpObject: srpObject,
-		LSPObject: NewLSPObject(srPolicy.Name, &srPolicy.Color, srPolicy.PlspID),
+		LSPObject: NewLSPObject(srPolicy.Name, nil, srPolicy.PlspID),
 	}, nil
 }
 

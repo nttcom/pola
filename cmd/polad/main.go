@@ -11,8 +11,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"github.com/nttcom/pola/internal/config"
@@ -23,10 +25,7 @@ import (
 	"github.com/nttcom/pola/pkg/table"
 )
 
-const (
-	versionFlag    = "--version"
-	tedSourceGoBGP = "gobgp"
-)
+const versionFlag = "--version"
 
 type flags struct {
 	configFile string
@@ -75,27 +74,18 @@ func run(args []string, deps runDeps) error {
 		return fmt.Errorf("parse arguments: %w", err)
 	}
 
-	c, err := loadConfig(f.configFile)
+	c, v, err := loadConfig(f.configFile)
 	if err != nil {
 		return err
-	}
-
-	level, err := parseLogLevel(c.Global.Log.Level)
-	if err != nil {
-		return fmt.Errorf("invalid config file: %w", err)
 	}
 
 	fp, err := openLogFile(&c)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if err := fp.Close(); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: failed to close log file \"%s\": %v\n", c.Global.Log.Path+c.Global.Log.Name, err)
-		}
-	}()
+	defer closeLogFile(fp, logFilePath(&c), os.Stderr)
 
-	lg := logger.New(fp, os.Stdout, level)
+	lg := logger.New(fp, os.Stdout, v.LogLevel)
 	defer func() {
 		if err := lg.Sync(); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: failed to sync logger: %v\n", err)
@@ -107,24 +97,24 @@ func run(args []string, deps runDeps) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	tedElemsChan, err := newTEDElemsChan(ctx, &c, lg, deps.monitorBGP)
-	if err != nil {
-		return err
-	}
+	tedElemsChan := newTEDElemsChan(ctx, &c, lg, deps.monitorBGP)
 
 	o := &server.PCEOptions{
 		PCEPAddr:         c.Global.PCEP.Address,
 		PCEPPort:         c.Global.PCEP.Port,
 		GRPCAddr:         c.Global.GRPCServer.Address,
 		GRPCPort:         c.Global.GRPCServer.Port,
-		TEDEnable:        c.Global.TED.Enable,
+		TEDEnable:        tedEnabled(&c),
 		USidMode:         c.Global.USidMode,
-		ASN:              c.Global.TED.ASN,
+		ASN:              tedASN(&c),
 		Keepalive:        c.Global.PCEP.Keepalive,
 		DeadTimer:        c.Global.PCEP.DeadTimer,
 		MinKeepalive:     c.Global.PCEP.MinKeepalive,
 		MaxKeepalive:     c.Global.PCEP.MaxKeepalive,
+		MinDeadTimer:     c.Global.PCEP.MinDeadTimer,
+		MaxDeadTimer:     c.Global.PCEP.MaxDeadTimer,
 		AllowNegotiation: c.Global.PCEP.AllowNegotiation,
+		TCPMD5:           v.TCPMD5,
 	}
 	if serverErr := deps.newPCE(ctx, o, lg, tedElemsChan); serverErr.Error != nil {
 		return fmt.Errorf("server %q failed: %w", serverErr.Server, serverErr.Error)
@@ -133,36 +123,49 @@ func run(args []string, deps runDeps) error {
 	return nil
 }
 
-// parseLogLevel converts a config-file log level into a logger.Level.
-func parseLogLevel(level string) (logger.Level, error) {
-	l, err := logger.ParseLevel(level)
-	if err != nil {
-		return 0, fmt.Errorf("global.log.level: %w", err)
-	}
-
-	return l, nil
-}
-
-func loadConfig(configFile string) (config.Config, error) {
+func loadConfig(configFile string) (config.Config, config.Validated, error) {
 	c, err := config.ReadConfigFile(configFile)
 	if err != nil {
-		return c, fmt.Errorf("failed to read config file: %w", err)
+		return c, config.Validated{}, fmt.Errorf("failed to read config file: %w", err)
 	}
 
-	if err := c.Validate(); err != nil {
-		return c, fmt.Errorf("invalid config file: %w", err)
+	v, err := c.Validate()
+	if err != nil {
+		return c, v, fmt.Errorf("invalid config file: %w", err)
 	}
 
-	return c, nil
+	return c, v, nil
+}
+
+func closeLogFile(fp io.Closer, path string, stderr io.Writer) {
+	if err := fp.Close(); err != nil {
+		//nolint:errcheck // best-effort warning; no fallback if stderr fails
+		fmt.Fprintf(stderr, "warning: failed to close log file %q: %v\n", path, err)
+	}
+}
+
+func logFilePath(c *config.Config) string {
+	return filepath.Join(c.Global.Log.Path, c.Global.Log.Name)
+}
+
+func tedEnabled(c *config.Config) bool {
+	return c.Global.TED != nil && c.Global.TED.Enable
+}
+
+func tedASN(c *config.Config) uint32 {
+	if c.Global.TED == nil {
+		return 0
+	}
+
+	return c.Global.TED.ASN
 }
 
 func openLogFile(c *config.Config) (*os.File, error) {
-	// Create the log directory if it does not exist.
 	if err := os.MkdirAll(c.Global.Log.Path, 0o750); err != nil {
 		return nil, fmt.Errorf("failed to create log directory: %w", err)
 	}
 
-	fp, err := os.OpenFile(c.Global.Log.Path+c.Global.Log.Name, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o600)
+	fp, err := os.OpenFile(logFilePath(c), os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open log file: %w", err)
 	}
@@ -175,17 +178,9 @@ func openLogFile(c *config.Config) (*os.File, error) {
 	return fp, nil
 }
 
-func newTEDElemsChan(ctx context.Context, c *config.Config, lg *logger.Logger, monitorBGP monitorBGPLsEventsFunc) (chan []table.TEDElem, error) {
-	if c.Global.TED == nil || !c.Global.TED.Enable {
-		return nil, nil
-	}
-
-	if c.Global.TED.ASN == 0 {
-		return nil, errors.New("TED is enabled but Global.TED.ASN is missing or invalid")
-	}
-
-	if c.Global.TED.Source != tedSourceGoBGP {
-		return nil, fmt.Errorf("specified TED source %q is not defined", c.Global.TED.Source)
+func newTEDElemsChan(ctx context.Context, c *config.Config, lg *logger.Logger, monitorBGP monitorBGPLsEventsFunc) chan []table.TEDElem {
+	if !tedEnabled(c) {
+		return nil
 	}
 
 	tedElemsChan := make(chan []table.TEDElem)
@@ -198,5 +193,5 @@ func newTEDElemsChan(ctx context.Context, c *config.Config, lg *logger.Logger, m
 		lg,
 	)
 
-	return tedElemsChan, nil
+	return tedElemsChan
 }

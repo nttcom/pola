@@ -13,7 +13,6 @@ import (
 	pb "github.com/nttcom/pola/api/pola/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/protobuf/proto"
 )
 
 func TestNewTEDCmd_RunE(t *testing.T) {
@@ -106,7 +105,7 @@ func TestShowTED(t *testing.T) {
 				},
 			},
 			Prefixes: []*pb.LsPrefix{
-				{Prefix: "10.0.0.1/32", SidIndex: proto.Uint32(1)},
+				{Prefix: "10.0.0.1/32", Sids: []*pb.LsPrefixSID{{Algorithm: 0, Index: 1}}},
 				{Prefix: "10.0.0.2/32"},
 			},
 			Srv6Sids: []*pb.LsSrv6SID{{
@@ -162,11 +161,16 @@ func TestShowTED(t *testing.T) {
 		require.Len(t, prefixes, 2)
 		prefixMap, ok := prefixes[0].(map[string]any)
 		require.True(t, ok)
+		sids, ok := prefixMap["sids"].([]any)
+		require.True(t, ok)
+		require.Len(t, sids, 1)
+		sidMap, ok := sids[0].(map[string]any)
+		require.True(t, ok)
 		//nolint:testifylint // exact integer values after JSON float64 decoding.
-		assert.Equal(t, float64(1), prefixMap["sidIndex"])
+		assert.Equal(t, float64(1), sidMap["index"])
 
-		_, hasSidIndex := prefixes[1].(map[string]any)["sidIndex"]
-		assert.False(t, hasSidIndex)
+		_, hasSIDs := prefixes[1].(map[string]any)["sids"]
+		assert.False(t, hasSIDs)
 
 		srv6SIDs, ok := nodeMap["srv6Sids"].([]any)
 		require.True(t, ok)

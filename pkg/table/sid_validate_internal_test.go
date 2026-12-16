@@ -118,13 +118,13 @@ func TestSIDIndexNextHop_ConflictingExactOwnerIsDeterministic(t *testing.T) {
 			RouterID:  "X",
 			SrgbBegin: 16000,
 			SrgbEnd:   17000,
-			Prefixes:  []*LsPrefix{{HasSidIndex: true, SidIndex: 1}},
+			Prefixes:  []*LsPrefix{{SIDs: []PrefixSID{{Index: 1}}}},
 		}
 		nodeY := &LsNode{
 			RouterID:  "Y",
 			SrgbBegin: 16000,
 			SrgbEnd:   17000,
-			Prefixes:  []*LsPrefix{{HasSidIndex: true, SidIndex: 1}},
+			Prefixes:  []*LsPrefix{{SIDs: []PrefixSID{{Index: 1}}}},
 		}
 
 		for range 20 {

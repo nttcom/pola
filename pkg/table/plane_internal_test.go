@@ -113,6 +113,72 @@ func TestPlane_Validate(t *testing.T) {
 	}
 }
 
+func TestAlgorithm_Validate(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		a       Algorithm
+		wantErr bool
+	}{
+		{"SPF", AlgorithmSPF, false},
+		{"strict SPF (unsupported)", 1, true},
+		{"reserved", 127, true},
+		{"Flex-Algo min", FlexAlgoMin, false},
+		{"Flex-Algo max", FlexAlgoMax, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := tt.a.Validate()
+			if tt.wantErr {
+				assert.Error(t, err)
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestAlgorithm_IsFlexAlgo(t *testing.T) {
+	t.Parallel()
+
+	assert.False(t, AlgorithmSPF.IsFlexAlgo())
+	assert.False(t, Algorithm(127).IsFlexAlgo())
+	assert.True(t, FlexAlgoMin.IsFlexAlgo())
+	assert.True(t, FlexAlgoMax.IsFlexAlgo())
+}
+
+func TestPlane_Validate_Algorithm(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		algo    Algorithm
+		wantErr bool
+	}{
+		{"SPF", AlgorithmSPF, false},
+		{"strict SPF (unsupported)", 1, true},
+		{"reserved", 100, true},
+		{"Flex-Algo", 128, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			p := Plane{Family: AFIPv4, DataPlane: DPSRMPLS, Algorithm: tt.algo}
+
+			err := p.Validate()
+			if tt.wantErr {
+				assert.Error(t, err)
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
 func TestFamilyOfAddr(t *testing.T) {
 	t.Parallel()
 

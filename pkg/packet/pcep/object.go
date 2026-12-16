@@ -288,10 +288,10 @@ func (o *OpenObject) Serialize() ([]uint8, error) {
 
 	byteTLVs := []uint8{}
 
-	for _, cap := range o.Caps {
-		b, err := cap.Serialize()
+	for _, capability := range o.Caps {
+		b, err := capability.Serialize()
 		if err != nil {
-			return nil, fmt.Errorf("serialize capability %s: %w", cap.Type(), err)
+			return nil, fmt.Errorf("serialize capability %s: %w", capability.Type(), err)
 		}
 
 		byteTLVs = append(byteTLVs, b...)
@@ -310,8 +310,8 @@ func (o *OpenObject) Serialize() ([]uint8, error) {
 // Len returns the wire length of the OpenObject.
 func (o *OpenObject) Len() int {
 	tlvsByteLength := 0
-	for _, cap := range o.Caps {
-		tlvsByteLength += cap.Len()
+	for _, capability := range o.Caps {
+		tlvsByteLength += capability.Len()
 	}
 	// CommonObjectHeader(4byte) + openObject(4byte) + tlvslength(variable)
 	return int(commonObjectHeaderLength) + 4 + tlvsByteLength
@@ -328,36 +328,6 @@ func NewOpenObject(sessionID, keepalive, deadTimer uint8, capabilities []Capabil
 		Sid:        sessionID,
 		Caps:       capabilities,
 	}
-}
-
-const deadTimerMultiplier = 4
-
-// DeadTimerFor returns the DeadTimer value for the given Keepalive interval, clamped to 8-bit.
-func DeadTimerFor(keepalive uint8) uint8 {
-	d := int(keepalive) * deadTimerMultiplier
-	if d > math.MaxUint8 {
-		return math.MaxUint8
-	}
-
-	return uint8(d)
-}
-
-// ValidateTimers validates keepalive/deadTimer according to RFC 5440 §7.3.
-// A nil deadTimer uses the RFC-recommended default, DeadTimerFor(keepalive).
-func ValidateTimers(keepalive uint8, deadTimer *uint8) error {
-	resolved := DeadTimerFor(keepalive)
-	if deadTimer != nil {
-		resolved = *deadTimer
-	}
-
-	switch {
-	case keepalive == 0 && resolved != 0:
-		return errors.New("deadTimer must be 0 when keepalive is 0")
-	case keepalive != 0 && resolved != 0 && resolved <= keepalive:
-		return fmt.Errorf("deadTimer must be greater than keepalive (got deadTimer=%d, keepalive=%d)", resolved, keepalive)
-	}
-
-	return nil
 }
 
 // BandwidthObject is a PCEP Bandwidth object (RFC 5440 §7.7).
@@ -719,6 +689,18 @@ func (o *SrpObject) DecodeFromBytes(typ ObjectType, objectBody []uint8) error {
 	return nil
 }
 
+// PathSetupType returns the PATH-SETUP-TYPE TLV value (RFC 8408 §3),
+// or RSVP-TE and false if the TLV is absent.
+func (o *SrpObject) PathSetupType() (Pst, bool) {
+	for _, tlv := range o.TLVs {
+		if t, ok := tlv.(*PathSetupType); ok {
+			return t.PathSetupType, true
+		}
+	}
+
+	return PathSetupTypeRSVPTE, false
+}
+
 // Serialize encodes the SrpObject into bytes.
 func (o *SrpObject) Serialize() ([]uint8, error) {
 	byteFlags := make([]uint8, 4)
@@ -962,15 +944,15 @@ func NewLSPObject(lspName string, color *uint32, plspID uint32) *LSPObject {
 	return o
 }
 
-// Color returns the color value from the LSPObject's Color TLV, or 0 if not present.
-func (o *LSPObject) Color() uint32 {
+// Color returns the color value and whether the COLOR TLV is present.
+func (o *LSPObject) Color() (uint32, bool) {
 	for _, tlv := range o.TLVs {
 		if t, ok := tlv.(*Color); ok {
-			return t.Color
+			return t.Color, true
 		}
 	}
 
-	return 0
+	return 0, false
 }
 
 // ERO Object (RFC 5440 §7.9).
@@ -1628,6 +1610,11 @@ func (o *SRv6EroSubobject) DecodeFromBytes(subobject []uint8) error {
 	if o.SFlag && o.FFlag {
 		return errors.New("SRv6EroSubobject: both SID and NAI are absent")
 	}
+
+	// RFC 9603 §4.3.1: the T flag MUST be ignored when S is set.
+	if o.SFlag {
+		o.TFlag = false
+	}
 	// Bound reads to the declared length to prevent consuming the next subobject.
 	if int(o.Length) < 8 || len(subobject) < int(o.Length) {
 		return errors.New("SRv6EroSubobject: invalid subobject length")
@@ -1684,7 +1671,7 @@ func (o *SRv6EroSubobject) DecodeFromBytes(subobject []uint8) error {
 
 func (o *SRv6EroSubobject) decodeSID(subobject []uint8, off int) (int, error) {
 	if o.SFlag {
-		o.Segment = table.SegmentSRv6{}
+		o.Segment = table.NewSIDAbsentSegmentSRv6()
 		return off, nil
 	}
 
@@ -1767,7 +1754,10 @@ func (o *SRv6EroSubobject) Serialize() ([]uint8, error) {
 
 	behaviorBytes := Uint16ToByteSlice(o.Segment.BehaviorOrDerived())
 
-	byteSid := o.Segment.Sid.Addr().AsSlice()
+	var byteSid []uint8
+	if !o.SFlag {
+		byteSid = o.Segment.Sid.Addr().AsSlice()
+	}
 
 	var byteNAI []uint8
 
@@ -1788,7 +1778,7 @@ func (o *SRv6EroSubobject) Serialize() ([]uint8, error) {
 	}
 
 	byteSidStructure := []uint8{}
-	if s := o.Segment.Structure; s != nil {
+	if s := o.Segment.Structure; s != nil && o.TFlag {
 		byteSidStructure = append(byteSidStructure, s.LocalBlock, s.LocalNode, s.LocalFunc, s.LocalArg)
 		byteSidStructure = append(byteSidStructure, make([]uint8, 4)...)
 	}
@@ -1874,16 +1864,35 @@ func NewSRv6EroSubobject(seg table.SegmentSRv6) (*SRv6EroSubobject, error) {
 		return nil, fmt.Errorf("SegmentSRv6: invalid SID structure: %w", err)
 	}
 
-	subo.TFlag = subo.Segment.Structure != nil
-
 	sidAddr := seg.Sid.Addr()
-	if !sidAddr.IsValid() || !sidAddr.Is6() || sidAddr.Is4In6() {
-		return nil, errors.New("SegmentSRv6: Sid must be an IPv6 address")
+
+	if seg.SidAbsent {
+		// RFC 9603 §4.3.1: S=1 means the SID and its structure are not sent,
+		// and the NAI MUST be present.
+		if seg.Sid.IsValid() {
+			return nil, errors.New("SegmentSRv6: Sid must be empty when SidAbsent is set")
+		}
+
+		if seg.Structure != nil {
+			return nil, errors.New("SegmentSRv6: SID Structure requires a SID")
+		}
+
+		subo.SFlag = true
+	} else {
+		if !sidAddr.IsValid() || !sidAddr.Is6() || sidAddr.Is4In6() {
+			return nil, errors.New("SegmentSRv6: Sid must be an IPv6 address")
+		}
+
+		subo.TFlag = seg.Structure != nil
 	}
 
 	naiType, fFlag, err := naiTypeSRv6For(seg)
 	if err != nil {
 		return nil, err
+	}
+
+	if seg.SidAbsent && fFlag {
+		return nil, errors.New("SegmentSRv6: both SID and NAI are absent")
 	}
 
 	subo.NAIType, subo.FFlag = naiType, fFlag
@@ -2099,8 +2108,8 @@ const (
 func DeterminePccType(caps []CapabilityInterface) PccType {
 	pccType := RFCCompliant
 
-	for _, cap := range caps {
-		if t, ok := cap.(*AssocTypeList); ok {
+	for _, capability := range caps {
+		if t, ok := capability.(*AssocTypeList); ok {
 			for _, v := range t.AssocTypes {
 				if v == AssocTypeSRPolicyAssociationCisco {
 					pccType = CiscoLegacy
@@ -2321,44 +2330,68 @@ func NewAssociationObject(srcAddr, dstAddr netip.Addr, color, preference uint32,
 	return o, nil
 }
 
-// Color returns the SR Policy color, or 0 if it is not present.
-func (o *AssociationObject) Color() uint32 {
+// Color returns the SR Policy color and whether it is present.
+func (o *AssociationObject) Color() (uint32, bool) {
 	for _, tlv := range o.TLVs {
 		switch t := tlv.(type) {
 		case *ExtendedAssociationIDIPv4Juniper:
-			return t.Color
+			return t.Color, true
 
 		case *ExtendedAssociationID:
-			return t.Color
+			return t.Color, true
 
 		case *UnknownTLV:
 			if t.Type() == TLVExtendedAssociationIDIPv4Juniper && len(t.Value) >= 4 {
-				return binary.BigEndian.Uint32(t.Value[:4])
+				return binary.BigEndian.Uint32(t.Value[:4]), true
 			}
 		}
 	}
 
-	return 0
+	return 0, false
 }
 
-// Preference returns the SR Policy candidate path preference, or 0 if it is not present.
-func (o *AssociationObject) Preference() uint32 {
+// Preference returns the SR Policy candidate path preference and whether it is present.
+func (o *AssociationObject) Preference() (uint32, bool) {
 	for _, tlv := range o.TLVs {
 		switch t := tlv.(type) {
 		case *SRPolicyCandidatePathPreferenceJuniper:
-			return t.Preference
+			return t.Preference, true
 
 		case *SRPolicyCandidatePathPreference:
-			return t.Preference
+			return t.Preference, true
 
 		case *UnknownTLV:
 			if t.Type() == TLVSRPolicyCPathPreferenceJuniper && len(t.Value) >= 4 {
-				return binary.BigEndian.Uint32(t.Value)
+				return binary.BigEndian.Uint32(t.Value), true
 			}
 		}
 	}
 
-	return 0
+	return 0, false
+}
+
+// ExtendedAssociationID returns the first EXTENDED-ASSOCIATION-ID TLV
+// (RFC 8697 §6.1.4). Only the first occurrence is processed (RFC 9862 §4.5).
+func (o *AssociationObject) ExtendedAssociationID() *ExtendedAssociationID {
+	for _, tlv := range o.TLVs {
+		if t, ok := tlv.(*ExtendedAssociationID); ok {
+			return t
+		}
+	}
+
+	return nil
+}
+
+// CandidatePathIdentifier returns the first SRPOLICY-CPATH-ID TLV
+// (RFC 9862 §4.5.2). Only the first occurrence is processed (RFC 9862 §4.5).
+func (o *AssociationObject) CandidatePathIdentifier() *SRPolicyCandidatePathIdentifier {
+	for _, tlv := range o.TLVs {
+		if t, ok := tlv.(*SRPolicyCandidatePathIdentifier); ok {
+			return t
+		}
+	}
+
+	return nil
 }
 
 // Endpoint returns the SR Policy endpoint address, or the zero Addr if it is not present.
@@ -2470,18 +2503,19 @@ func NewVendorInformationObject(vendor PccType, color, preference uint32) (*Vend
 	return o, nil
 }
 
-// Color returns the SR Policy color from the Cisco color sub-TLV, or 0 if it is not present.
-func (o *VendorInformationObject) Color() uint32 {
+// Color returns the SR Policy color from the Cisco color sub-TLV and whether it is present.
+func (o *VendorInformationObject) Color() (uint32, bool) {
 	return o.subTLVUint32(SubTLVColorCisco)
 }
 
-// Preference returns the candidate path preference from the Cisco preference sub-TLV, or 0 if it is not present.
-func (o *VendorInformationObject) Preference() uint32 {
+// Preference returns the preference from the Cisco preference sub-TLV, if present.
+func (o *VendorInformationObject) Preference() (uint32, bool) {
 	return o.subTLVUint32(SubTLVPreferenceCisco)
 }
 
-// subTLVUint32 returns the leading uint32 of the first sub-TLV of the given type, or 0 if it is absent or too short to hold one.
-func (o *VendorInformationObject) subTLVUint32(typ TLVType) uint32 {
+// subTLVUint32 returns the first sub-TLV value as a uint32.
+// Short values are treated as absent.
+func (o *VendorInformationObject) subTLVUint32(typ TLVType) (uint32, bool) {
 	for _, tlv := range o.TLVs {
 		t, ok := tlv.(*UnknownTLV)
 		if !ok || t.Type() != typ {
@@ -2489,19 +2523,22 @@ func (o *VendorInformationObject) subTLVUint32(typ TLVType) uint32 {
 		}
 
 		if len(t.Value) < 4 {
-			return 0
+			return 0, false
 		}
 
-		return binary.BigEndian.Uint32(t.Value[:4])
+		return binary.BigEndian.Uint32(t.Value[:4]), true
 	}
 
-	return 0
+	return 0, false
 }
 
 type optParams struct {
-	pccType        PccType
-	originatorASN  uint32
-	originatorAddr netip.Addr
+	pccType             PccType
+	originatorASN       uint32
+	originatorAddr      netip.Addr
+	peerColorCapability bool
+	srPolicyAssociation bool
+	localCapabilities   []CapabilityInterface
 }
 
 // Opt is a functional option for constructors that build SR Policy objects and messages.
@@ -2518,6 +2555,31 @@ func VendorSpecific(pt PccType) Opt {
 func OriginatorASN(asn uint32) Opt {
 	return func(op *optParams) {
 		op.originatorASN = asn
+	}
+}
+
+// PeerColorCapability controls whether the COLOR TLV may be sent.
+// Without it, the COLOR TLV is not sent (RFC 9863 §2).
+func PeerColorCapability(advertised bool) Opt {
+	return func(op *optParams) {
+		op.peerColorCapability = advertised
+	}
+}
+
+// LocalCapabilities sets the capabilities advertised in the local Open.
+// Without it, DefaultCapabilities is assumed.
+func LocalCapabilities(caps []CapabilityInterface) Opt {
+	return func(op *optParams) {
+		op.localCapabilities = caps
+	}
+}
+
+// SRPolicyAssociation controls whether the RFC-compliant encoding includes
+// the SR Policy Association (RFC 9862 §4, §5.1).
+// Without it, the association is omitted. Vendor-specific encodings ignore it.
+func SRPolicyAssociation(negotiated bool) Opt {
+	return func(op *optParams) {
+		op.srPolicyAssociation = negotiated
 	}
 }
 

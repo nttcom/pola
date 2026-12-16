@@ -1,5 +1,5 @@
 blank_issues_enabled: false
 contact_links:
   - name: Documentation
-    url: https://github.com/nttcom/pola/blob/main/docs/sources/getting-started.md
-    about: Read the Getting Started guide and the examples before opening an issue.
+    url: https://nttcom.github.io/pola/docs/user/
+    about: Read the User Guide and the examples before opening an issue.

@@ -8,6 +8,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 
 	"github.com/nttcom/pola/pkg/table"
@@ -55,11 +56,15 @@ func writeSRPolicyItemText(ew *errWriter, policy table.SRPolicy) {
 	switch {
 	case policy.CandidatePath.Dynamic != nil:
 		ew.printf("    Type: dynamic\n")
-		ew.printf("    Metric: %s\n", policy.CandidatePath.Dynamic.Metric.DisplayString())
+
+		if metric := policy.CandidatePath.Dynamic.Metric; metric != table.UnspecifiedMetric {
+			ew.printf("    Metric: %s\n", metric.DisplayString())
+		}
 
 		if plane := policy.CandidatePath.Dynamic.Plane; plane != (table.Plane{}) {
 			ew.printf("    UnderlayFamily: %s\n", plane.Family)
 			ew.printf("    DataPlane: %s\n", plane.DataPlane)
+			ew.printf("    Algorithm: %s\n", plane.Algorithm)
 		}
 	case policy.CandidatePath.Explicit != nil:
 		ew.printf("    Type: explicit\n")
@@ -67,9 +72,18 @@ func writeSRPolicyItemText(ew *errWriter, policy table.SRPolicy) {
 
 	ew.printf("    Headend: %s\n", srcDstDisplay(policy.Headend.String(), policy.HeadendRouterID))
 	ew.printf("    Endpoint: %s\n", srcDstDisplay(policy.Endpoint.String(), policy.EndpointRouterID))
-	ew.printf("    Color: %d\n", policy.Color)
-	ew.printf("    Preference: %d\n", policy.CandidatePath.Preference)
+	ew.printf("    Color: %s\n", reportedValueDisplayString(policy.Color))
+	ew.printf("    Preference: %s\n", reportedValueDisplayString(policy.CandidatePath.Preference))
 	ew.printf("    SegmentList: %s\n", segmentListDisplayString(policy.SegmentList))
+}
+
+// reportedValueDisplayString distinguishes an unreported value from 0.
+func reportedValueDisplayString(v *uint32) string {
+	if v == nil {
+		return "-"
+	}
+
+	return strconv.FormatUint(uint64(*v), 10)
 }
 
 // errWriter records the first write error and allows chained writes.

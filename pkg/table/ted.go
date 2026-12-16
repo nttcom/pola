@@ -6,6 +6,8 @@
 package table
 
 import (
+	"cmp"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -77,6 +79,86 @@ func (ted *LsTED) FindRouterIDByLoopback(addr netip.Addr) (string, bool) {
 	return routerID, ok
 }
 
+// FlexAlgoDefinition returns the winning definition for algo in the TED.
+// All advertisements are considered, regardless of algorithm participation.
+// The highest priority wins; ties go to the numerically highest router ID
+// (RFC 9350 §§5.3, 15.1).
+func (ted *LsTED) FlexAlgoDefinition(algo Algorithm) (*FlexAlgoDefinition, bool) {
+	if ted == nil || !algo.IsFlexAlgo() {
+		return nil, false
+	}
+
+	var (
+		best         *FlexAlgoDefinition
+		bestRouterID string
+	)
+
+	for routerID, node := range ted.Nodes {
+		if node == nil {
+			continue
+		}
+
+		d, ok := node.FlexAlgoDefs[algo]
+		if !ok || d == nil {
+			continue
+		}
+
+		if best == nil || d.Priority > best.Priority ||
+			(d.Priority == best.Priority && compareRouterIDs(routerID, bestRouterID) > 0) {
+			best, bestRouterID = d, routerID
+		}
+	}
+
+	return best, best != nil
+}
+
+// compareRouterIDs compares IGP router IDs numerically for FAD election
+// (RFC 9350 §5.3). OSPF dotted-quad and IS-IS system IDs are compared by
+// value; mixed formats order IS-IS before OSPF. Unrecognised IDs fall back
+// to string comparison for deterministic ordering.
+func compareRouterIDs(a, b string) int {
+	ka, va := routerIDSortKey(a)
+	kb, vb := routerIDSortKey(b)
+
+	if c := cmp.Compare(ka, kb); c != 0 {
+		return c
+	}
+
+	return cmp.Compare(va, vb)
+}
+
+const (
+	routerIDKindOther = iota
+	routerIDKindISIS
+	routerIDKindIPv4
+)
+
+func routerIDSortKey(id string) (kind int, key string) {
+	if addr, err := netip.ParseAddr(id); err == nil && addr.Is4() {
+		b := addr.As4()
+
+		return routerIDKindIPv4, string(b[:])
+	}
+
+	if groups := strings.Split(id, "."); len(groups) == 3 {
+		var sb strings.Builder
+
+		for _, g := range groups {
+			if len(g) != 4 {
+				return routerIDKindOther, id
+			}
+
+			sb.WriteString(strings.ToLower(g))
+		}
+
+		if _, err := hex.DecodeString(sb.String()); err == nil {
+			return routerIDKindISIS, sb.String()
+		}
+	}
+
+	return routerIDKindOther, id
+}
+
 type errWriter struct {
 	w   io.Writer
 	err error
@@ -138,6 +220,30 @@ func printNodeBasic(ew *errWriter, nodeID string, node *LsNode) {
 	ew.printf("  Hostname: %s\n", node.Hostname)
 	ew.printf("  ISIS Area ID: %s\n", node.IsisAreaID)
 	ew.printf("  SRGB: %d - %d\n", node.SrgbBegin, node.SrgbEnd)
+	ew.printf("  SR-Algorithms: %v\n", node.SRAlgorithms)
+	printNodeFlexAlgoDefs(ew, node)
+}
+
+// printNodeFlexAlgoDefs prints the Flexible Algorithm Definitions a node
+// advertises, sorted by algorithm for deterministic output.
+func printNodeFlexAlgoDefs(ew *errWriter, node *LsNode) {
+	if len(node.FlexAlgoDefs) == 0 {
+		return
+	}
+
+	algos := make([]Algorithm, 0, len(node.FlexAlgoDefs))
+	for a := range node.FlexAlgoDefs {
+		algos = append(algos, a)
+	}
+
+	slices.Sort(algos)
+
+	ew.println("  Flex-Algo Definitions:")
+
+	for _, a := range algos {
+		d := node.FlexAlgoDefs[a]
+		ew.printf("    Algorithm %s: MetricType: %d, CalcType: %d, Priority: %d\n", a, d.MetricType, d.CalcType, d.Priority)
+	}
 }
 
 // printNodePrefixes prints the prefixes associated with a node.
@@ -155,8 +261,8 @@ func printNodePrefixes(ew *errWriter, node *LsNode) {
 
 		ew.printf("    %s\n", prefix.Prefix.String())
 
-		if prefix.HasPrefixSID() {
-			ew.printf("      index: %d\n", prefix.SidIndex)
+		for _, s := range prefix.SIDs {
+			ew.printf("      algorithm: %s, index: %d\n", s.Algorithm, s.Index)
 		}
 	}
 }
@@ -205,6 +311,9 @@ func printLink(ew *errWriter, link *LsLink) {
 	}
 
 	ew.printf("      RemoteNode: %s\n", remoteNodeID)
+	ew.printf("      AdminGroup: %d, ExtendedAdminGroup: %v, SRLGs: %v\n", link.AdminGroup, link.ExtendedAdminGroup, link.SRLGs)
+
+	printLinkASLA(ew, link)
 
 	ew.println("      Metrics:")
 
@@ -236,6 +345,31 @@ func printLink(ew *errWriter, link *LsLink) {
 		ew.printf("        SIDs: %v\n", endXSID.Sids)
 		printSIDStructure(ew, "        ", endXSID.Srv6SIDStructure)
 	}
+}
+
+func printLinkASLA(ew *errWriter, link *LsLink) {
+	if link.ASLAMalformed {
+		ew.println("      ASLA: malformed")
+	}
+
+	for _, a := range link.ASLA {
+		if a == nil {
+			continue
+		}
+
+		ew.printf("      ASLA: SABM: %x, UDABM: %x\n", a.Applications.Standard, a.Applications.UserDefined)
+		ew.printf("        Affinity: %v, SRLGs: %v\n", []uint32(a.Attributes.Affinity), a.Attributes.SRLGs)
+		ew.printf("        TE: %s, Delay: %s, MinDelay: %s\n",
+			optionalUint32(a.Attributes.TEMetric), optionalUint32(a.Attributes.Delay), optionalUint32(a.Attributes.MinDelay))
+	}
+}
+
+func optionalUint32(v *uint32) string {
+	if v == nil {
+		return displayNone
+	}
+
+	return strconv.FormatUint(uint64(*v), 10)
 }
 
 // printSIDStructure prints an SID Structure or "(not advertised)".
@@ -298,6 +432,12 @@ type LsNode struct {
 	Links      []*LsLink
 	Prefixes   []*LsPrefix
 	SRv6SIDs   []*LsSrv6SID
+	// SRAlgorithms lists the IGP algorithms the node participates in
+	// (SR-Algorithm TLV, RFC 9085 §2.1.2).
+	SRAlgorithms []Algorithm
+	// FlexAlgoDefs holds the Flexible Algorithm Definitions this node
+	// advertises, keyed by algorithm (RFC 9351 §3).
+	FlexAlgoDefs map[Algorithm]*FlexAlgoDefinition
 }
 
 // NewLsNode creates a new BGP-LS node with the given ASN and router ID.
@@ -315,52 +455,271 @@ func (n *LsNode) NodeSegment(plane Plane) (Segment, error) {
 		return nil, fmt.Errorf("invalid plane: %w", err)
 	}
 
-	switch plane.DataPlane {
-	case DPSRMPLS:
-		return n.nodeSegmentSRMPLS(plane.Family)
-	case DPSRv6:
-		return n.nodeSegmentSRv6()
-	default:
-		return nil, errors.New("data plane must be specified")
+	if plane.DataPlane == DPSRv6 {
+		return asSegment(n.SRv6NodeSegment(plane.Algorithm))
 	}
+
+	return asSegment(n.SRMPLSNodeSegment(plane.Family, plane.Algorithm))
 }
 
-func (n *LsNode) nodeSegmentSRMPLS(af AddressFamily) (Segment, error) {
+// asSegment prevents a failed lookup from returning a non-nil Segment.
+func asSegment[S Segment](seg S, err error) (Segment, error) {
+	if err != nil {
+		return nil, err
+	}
+
+	return seg, nil
+}
+
+// SRMPLSNodeSegment returns n's Prefix-SID label for af and algo.
+func (n *LsNode) SRMPLSNodeSegment(af AddressFamily, algo Algorithm) (SegmentSRMPLS, error) {
 	for _, prefix := range n.Prefixes {
-		if !prefix.HasPrefixSID() || FamilyOfAddr(prefix.Prefix.Addr()) != af {
+		idx, ok := prefix.SIDIndex(algo)
+		if !ok || FamilyOfAddr(prefix.Prefix.Addr()) != af {
 			continue
 		}
 
 		if n.SrgbBegin == 0 {
-			return nil, fmt.Errorf("cannot resolve prefix-SID index %d without an SRGB", prefix.SidIndex)
+			return SegmentSRMPLS{}, fmt.Errorf("cannot resolve prefix-SID index %d without an SRGB", idx)
 		}
 
-		label, ok := srgbLabel(n, prefix.SidIndex)
+		label, ok := srgbLabel(n, idx)
 		if !ok {
-			return nil, fmt.Errorf("prefix-SID index %d is out of range for SRGB [%d, %d)", prefix.SidIndex, n.SrgbBegin, n.SrgbEnd)
+			return SegmentSRMPLS{}, fmt.Errorf("prefix-SID index %d is out of range for SRGB [%d, %d)", idx, n.SrgbBegin, n.SrgbEnd)
 		}
 
 		return NewSegmentSRMPLS(label), nil
 	}
 
-	return nil, fmt.Errorf("node doesn't have a %s Prefix-SID", af)
+	return SegmentSRMPLS{}, fmt.Errorf("node doesn't have a %s Prefix-SID for algorithm %s", af, algo)
 }
 
-func (n *LsNode) nodeSegmentSRv6() (Segment, error) {
-	for _, srv6SID := range n.SRv6SIDs {
-		if len(srv6SID.Sids) <= FirstSIDIndex {
+// SRv6NodeSegment returns n's SRv6 node SID for algo.
+func (n *LsNode) SRv6NodeSegment(algo Algorithm) (SegmentSRv6, error) {
+	nodeSID := n.srv6NodeSID(algo)
+	if nodeSID == nil {
+		return SegmentSRv6{}, fmt.Errorf("node doesn't have a Node SID for algorithm %s", algo)
+	}
+
+	sid, err := ParseSRv6SID(nodeSID.Sids[FirstSIDIndex])
+	if err != nil {
+		return SegmentSRv6{}, fmt.Errorf("SRv6 SID %q is invalid: %w", nodeSID.Sids[FirstSIDIndex], err)
+	}
+
+	return n.withNodeNAI(newSRv6Segment(sid, nodeSID.EndpointBehavior.Behavior, nodeSID.SIDStructure)), nil
+}
+
+// srv6NodeSID prefers an End/uN SID because advertisement order is unstable,
+// falling back to the first SID for algo.
+func (n *LsNode) srv6NodeSID(algo Algorithm) *LsSrv6SID {
+	var first *LsSrv6SID
+
+	for _, s := range n.SRv6SIDs {
+		if s == nil || len(s.Sids) <= FirstSIDIndex || Algorithm(s.EndpointBehavior.Algorithm) != algo {
 			continue
 		}
 
-		sid, err := ParseSRv6SID(srv6SID.Sids[FirstSIDIndex])
-		if err != nil {
-			return nil, fmt.Errorf("SRv6 SID %q is invalid: %w", srv6SID.Sids[FirstSIDIndex], err)
+		if isNodeSIDBehavior(s.EndpointBehavior.Behavior) {
+			return s
 		}
 
-		return NewSegmentSRv6WithNodeInfo(sid, n)
+		if first == nil {
+			first = s
+		}
 	}
 
-	return nil, errors.New("node doesn't have a Node SID")
+	return first
+}
+
+// LocalSRv6SID is a SID instantiated by a node, resolved against the TED.
+type LocalSRv6SID struct {
+	Segment SegmentSRv6
+	// Advertised is false when the TED lacks the SID; Segment is then opaque
+	// and Algorithm is meaningless.
+	Advertised  bool
+	Algorithm   Algorithm
+	Adjacencies []*LsLink
+}
+
+// LookupSRv6SID resolves sid, a SID instantiated by n.
+// The NAI identifies its owner; attributes come only from sid's advertisement.
+func (n *LsNode) LookupSRv6SID(sid SRv6SID) (LocalSRv6SID, error) {
+	ads := n.srv6SIDAdvertisements(sid)
+	if len(ads) == 0 {
+		return LocalSRv6SID{Segment: n.withNodeNAI(newSRv6Segment(sid, BehaviorOpaque, nil))}, nil
+	}
+
+	first := ads[0]
+	seg := newSRv6Segment(sid, first.behavior, first.structure)
+
+	if first.link != nil {
+		seg = withAdjacencyNAI(seg, first.link)
+	} else {
+		seg = n.withNodeNAI(seg)
+	}
+
+	local := LocalSRv6SID{Segment: seg, Advertised: true, Algorithm: first.algorithm}
+
+	for _, ad := range ads {
+		if ad.algorithm != local.Algorithm {
+			return LocalSRv6SID{}, fmt.Errorf("SRv6 SID %s is advertised for both algorithm %s and %s", sid, local.Algorithm, ad.algorithm)
+		}
+
+		if ad.link != nil && !slices.Contains(local.Adjacencies, ad.link) {
+			local.Adjacencies = append(local.Adjacencies, ad.link)
+		}
+	}
+
+	return local, nil
+}
+
+type srv6SIDAdvertisement struct {
+	behavior  uint16
+	algorithm Algorithm
+	structure *SIDStructure
+	link      *LsLink
+}
+
+// srv6SIDAdvertisements lists End.X advertisements before node-level
+// advertisements so that the latter cannot hide an adjacency.
+func (n *LsNode) srv6SIDAdvertisements(sid SRv6SID) []srv6SIDAdvertisement {
+	var ads []srv6SIDAdvertisement
+
+	for _, l := range n.Links {
+		if l == nil {
+			continue
+		}
+
+		for _, s := range l.Srv6EndXSIDs {
+			if s != nil && containsSID(s.Sids, sid) {
+				ads = append(ads, srv6SIDAdvertisement{s.EndpointBehavior.Behavior, Algorithm(s.EndpointBehavior.Algorithm), s.Srv6SIDStructure, l})
+			}
+		}
+	}
+
+	for _, s := range n.SRv6SIDs {
+		if s != nil && containsSID(s.Sids, sid) {
+			ads = append(ads, srv6SIDAdvertisement{s.EndpointBehavior.Behavior, Algorithm(s.EndpointBehavior.Algorithm), s.SIDStructure, nil})
+		}
+	}
+
+	return ads
+}
+
+// AdjSIDMember is one link advertising an Adj-SID.
+type AdjSIDMember struct {
+	Link   *LsLink
+	AdjSID AdjSID
+}
+
+// AdjSIDMembers returns all links advertising label as an Adj-SID.
+func (n *LsNode) AdjSIDMembers(label uint32) []AdjSIDMember {
+	var members []AdjSIDMember
+
+	for _, l := range n.Links {
+		if l == nil {
+			continue
+		}
+
+		for _, adj := range l.AdjSids {
+			if adj.Sid == label {
+				members = append(members, AdjSIDMember{Link: l, AdjSID: adj})
+			}
+		}
+	}
+
+	return members
+}
+
+// PrefixSIDIndex reports whether n advertises Prefix-SID index, and whether
+// any such advertisement belongs to plane's algorithm and address family.
+func (n *LsNode) PrefixSIDIndex(index uint32, plane Plane) (advertised, inPlane bool) {
+	for _, prefix := range n.Prefixes {
+		if prefix == nil {
+			continue
+		}
+
+		for _, sid := range prefix.SIDs {
+			if sid.Index != index {
+				continue
+			}
+
+			advertised = true
+			inPlane = inPlane || (sid.Algorithm == plane.Algorithm && FamilyOfAddr(prefix.Prefix.Addr()) == plane.Family)
+		}
+	}
+
+	return advertised, inPlane
+}
+
+// SRGBIndex converts a label to a Prefix-SID index using n's SRGB.
+func (n *LsNode) SRGBIndex(label uint32) (uint32, bool) {
+	if n.SrgbBegin == 0 || label < n.SrgbBegin || (n.SrgbEnd > n.SrgbBegin && label >= n.SrgbEnd) {
+		return 0, false
+	}
+
+	return label - n.SrgbBegin, true
+}
+
+// containsSID reports whether sids contains sid. All SIDs in one
+// advertisement share its Endpoint Behavior and SID Structure.
+func containsSID(sids []string, sid SRv6SID) bool {
+	return slices.ContainsFunc(sids, func(v string) bool {
+		addr, err := netip.ParseAddr(v)
+		return err == nil && addr == netip.Addr(sid)
+	})
+}
+
+func newSRv6Segment(sid SRv6SID, behavior uint16, structure *SIDStructure) SegmentSRv6 {
+	return SegmentSRv6{
+		Sid:       sid,
+		Behavior:  behavior,
+		Structure: structure.Clone(),
+		USid:      IsUSidBehavior(behavior),
+	}
+}
+
+// withNodeNAI sets n's IPv6 loopback as the Node ID NAI (RFC 9603 §4.3.1).
+// Without one, the NAI is absent.
+func (n *LsNode) withNodeNAI(seg SegmentSRv6) SegmentSRv6 {
+	if addr, err := n.LoopbackAddr(AFIPv6); err == nil {
+		seg.LocalAddr = addr
+	}
+
+	return seg
+}
+
+// withAdjacencyNAI sets the adjacency NAI from l's IPv6 endpoints (RFC 9603 §4.3.1).
+// Link-local endpoints require interface IDs; otherwise, the NAI is absent.
+func withAdjacencyNAI(seg SegmentSRv6, l *LsLink) SegmentSRv6 {
+	local, remote := l.Local.IPv6, l.Remote.IPv6
+	if !local.IsValid() || !remote.IsValid() || local.IsLinkLocalUnicast() != remote.IsLinkLocalUnicast() {
+		return seg
+	}
+
+	if local.IsLinkLocalUnicast() {
+		if l.Local.InterfaceID == nil || l.Remote.InterfaceID == nil {
+			return seg
+		}
+
+		localID, remoteID := *l.Local.InterfaceID, *l.Remote.InterfaceID
+		seg.LocalIfaceID, seg.RemoteIfaceID = &localID, &remoteID
+	}
+
+	seg.LocalAddr, seg.RemoteAddr = local, remote
+
+	return seg
+}
+
+// ParticipatesIn reports whether the node advertises the plane's algorithm.
+// Default SPF requires no advertisement; Flex-Algo requires an SR-Algorithm
+// advertisement (RFC 9350 §11.1, RFC 9352 §3).
+func (n *LsNode) ParticipatesIn(plane Plane) bool {
+	if !plane.Algorithm.IsFlexAlgo() {
+		return true
+	}
+
+	return slices.Contains(n.SRAlgorithms, plane.Algorithm)
 }
 
 // candidatePlanes lists the valid (family, data plane) combinations.
@@ -373,25 +732,27 @@ var candidatePlanes = []Plane{
 // DefaultPlane returns the node's unique viable Plane.
 // An explicit plane is required when the node supports multiple planes.
 func (n *LsNode) DefaultPlane() (Plane, error) {
-	return n.uniquePlane(AFUnspecified, DPUnspecified)
+	return n.uniquePlane(AFUnspecified, DPUnspecified, AlgorithmSPF)
 }
 
 // ResolvePlane returns the unique viable Plane matching the specified constraints.
-func (n *LsNode) ResolvePlane(family AddressFamily, dataPlane DataPlane) (Plane, error) {
-	return n.uniquePlane(family, dataPlane)
+func (n *LsNode) ResolvePlane(family AddressFamily, dataPlane DataPlane, algo Algorithm) (Plane, error) {
+	return n.uniquePlane(family, dataPlane, algo)
 }
 
-func (n *LsNode) uniquePlane(family AddressFamily, dataPlane DataPlane) (Plane, error) {
+func (n *LsNode) uniquePlane(family AddressFamily, dataPlane DataPlane, algo Algorithm) (Plane, error) {
 	var candidates []Plane
 
-	for _, p := range candidatePlanes {
-		if family.IsValid() && p.Family != family {
+	for _, c := range candidatePlanes {
+		if family.IsValid() && c.Family != family {
 			continue
 		}
 
-		if dataPlane != DPUnspecified && p.DataPlane != dataPlane {
+		if dataPlane != DPUnspecified && c.DataPlane != dataPlane {
 			continue
 		}
+
+		p := Plane{Family: c.Family, DataPlane: c.DataPlane, Algorithm: algo}
 
 		if _, err := n.NodeSegment(p); err == nil {
 			candidates = append(candidates, p)
@@ -437,6 +798,10 @@ func (n *LsNode) LoopbackAddr(af AddressFamily) (netip.Addr, error) {
 	}
 
 	for _, prefix := range n.Prefixes {
+		if prefix == nil {
+			continue
+		}
+
 		addr := prefix.Prefix.Addr()
 		if prefix.Prefix.Bits() != addr.BitLen() {
 			continue
@@ -469,6 +834,8 @@ func (n *LsNode) UpdateTED(ted *LsTED, cfgASN uint32) {
 		node.IsisAreaID = n.IsisAreaID
 		node.SrgbBegin = n.SrgbBegin
 		node.SrgbEnd = n.SrgbEnd
+		node.SRAlgorithms = n.SRAlgorithms
+		node.FlexAlgoDefs = n.FlexAlgoDefs
 	} else {
 		nodes[n.RouterID] = n
 	}
@@ -557,6 +924,20 @@ type LsLink struct {
 	AdjSids       []AdjSID
 	Srv6EndXSIDs  []*Srv6EndXSID
 	MultiTopoIDs  map[uint16]struct{}
+	// AdminGroup is the Administrative Group (RFC 5305 §3.1, BGP-LS TLV 1088).
+	// BGP-LS cannot distinguish an absent TLV from an all-zero value.
+	AdminGroup uint32
+	// ExtendedAdminGroup is the Extended Administrative Group
+	// (RFC 9104, BGP-LS TLV 1173). Empty when the TLV is absent.
+	ExtendedAdminGroup []uint32
+	// SRLGs are the Shared Risk Link Groups (BGP-LS TLV 1096).
+	SRLGs []uint32
+	// Application-Specific Link Attributes (RFC 9294).
+	// Top-level attributes above are used by RSVP-TE and default SPF;
+	// Flex-Algo uses ASLA. See FlexAlgoAttributes.
+	ASLA []*ASLA
+	// Set when an ASLA TLV cannot be decoded.
+	ASLAMalformed bool
 }
 
 // NewLsLink creates a new BGP-LS link between two nodes.
@@ -727,18 +1108,42 @@ func (l *LsLink) UpdateTED(ted *LsTED, cfgASN uint32) {
 	l.Local.Node.AddLink(l)
 }
 
+// PrefixSID is one Prefix-SID TLV (RFC 9085 §2.3.1).
+type PrefixSID struct {
+	Algorithm Algorithm
+	// Index is the SID value; Pola resolves it as an SRGB index.
+	Index uint32
+	// Flags is the raw flags octet set, preserved for display.
+	Flags uint32
+}
+
 // LsPrefix represents a prefix in the BGP-LS TED.
 type LsPrefix struct {
 	LocalNode *LsNode
 	Prefix    netip.Prefix
-	SidIndex  uint32
-	// HasSidIndex reports whether a Prefix-SID TLV is present.
-	HasSidIndex bool
+	// SIDs holds every advertised Prefix-SID, in advertisement order.
+	SIDs []PrefixSID
 }
 
-// HasPrefixSID reports whether this prefix has a Prefix-SID.
-func (lp *LsPrefix) HasPrefixSID() bool {
-	return lp != nil && lp.HasSidIndex
+// SIDIndex returns the Prefix-SID index advertised for a.
+func (lp *LsPrefix) SIDIndex(a Algorithm) (uint32, bool) {
+	if lp == nil {
+		return 0, false
+	}
+
+	for _, s := range lp.SIDs {
+		if s.Algorithm == a {
+			return s.Index, true
+		}
+	}
+
+	return 0, false
+}
+
+// HasPrefixSID reports whether a Prefix-SID was advertised for a.
+func (lp *LsPrefix) HasPrefixSID(a Algorithm) bool {
+	_, ok := lp.SIDIndex(a)
+	return ok
 }
 
 // NewLsPrefix creates a new BGP-LS prefix for the given node.
@@ -948,12 +1353,15 @@ const (
 	DelayMetric
 	// HopcountMetric is a hopcount metric.
 	HopcountMetric
+	// MinDelayMetric is the minimum unidirectional link delay (RFC 8570 §4.2).
+	// It is the metric used by Flex-Algo Metric-Type 1 (RFC 9350 §5.1).
+	MinDelayMetric
 )
 
 // IsValid reports whether m is a defined MetricType.
 func (m MetricType) IsValid() bool {
 	switch m {
-	case UnspecifiedMetric, IGPMetric, TEMetric, DelayMetric, HopcountMetric:
+	case UnspecifiedMetric, IGPMetric, TEMetric, DelayMetric, HopcountMetric, MinDelayMetric:
 		return true
 	default:
 		return false
@@ -970,6 +1378,8 @@ func (m MetricType) String() string {
 		return "METRIC_TYPE_DELAY"
 	case HopcountMetric:
 		return "METRIC_TYPE_HOPCOUNT"
+	case MinDelayMetric:
+		return "METRIC_TYPE_MIN_DELAY"
 	default:
 		return "METRIC_TYPE_UNSPECIFIED"
 	}
@@ -986,6 +1396,8 @@ func (m MetricType) DisplayString() string {
 		return "delay"
 	case HopcountMetric:
 		return "hopcount"
+	case MinDelayMetric:
+		return "min-delay"
 	default:
 		return ""
 	}

@@ -6,6 +6,7 @@
 package server
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nttcom/pola/pkg/cspf"
@@ -36,6 +38,9 @@ const (
 	// RFC 5440 §6.2: OpenWait and KeepWait have a fixed value of 1 minute.
 	openWaitTimer = 1 * time.Minute
 	keepWaitTimer = 1 * time.Minute
+
+	// A peer that cannot drain data for this long would miss Keepalives anyway.
+	defaultWriteTimeout = 30 * time.Second
 
 	// RFC 5440 §7.3 RECOMMENDED Keepalive frequency.
 	defaultLocalKeepalive uint8 = 30
@@ -65,13 +70,24 @@ const (
 	pcepErrorTypeInvalidObject    uint8 = 10
 	pcepErrorValueMalformedObject uint8 = 11
 
+	// Missing SRPOLICY-CAPABILITY TLV (RFC 9862 §5.1, §6.3).
+	pcepErrorValueMissingSRPolicyCapability uint8 = 44
+
 	// Invalid traffic engineering path setup type (RFC 8408 §8.3).
 	pcepErrorTypeInvalidPathSetupType     uint8 = 21
 	pcepErrorValueMismatchedPathSetupType uint8 = 2
 
-	// Association Error (RFC 8697 §6.4).
-	pcepErrorTypeAssociationError             uint8 = 26
-	pcepErrorValueAssociationTypeNotSupported uint8 = 1
+	// Mandatory Object Missing (RFC 5440 §7.15, RFC 9862 §6.3).
+	pcepErrorTypeMandatoryObjectMissing       uint8 = 6
+	pcepErrorValueMissingSRPolicyMandatoryTLV uint8 = 21
+	pcepErrorValueMissingSRPolicyAssociation  uint8 = 22
+
+	// Association Error (RFC 8697 §6.4, RFC 9862 §6.3).
+	pcepErrorTypeAssociationError                 uint8 = 26
+	pcepErrorValueAssociationTypeNotSupported     uint8 = 1
+	pcepErrorValueCannotJoinAssociationGroup      uint8 = 7
+	pcepErrorValueSRPolicyIdentifierMismatch      uint8 = 20
+	pcepErrorValueSRPolicyCandidatePathIDMismatch uint8 = 21
 )
 
 // legacyAcceptedAssocTypes lists vendor-specific Association Types that are
@@ -193,9 +209,15 @@ type OpenParams struct {
 
 // Session represents a PCEP session with a PCC.
 type Session struct {
-	peerAddr          netip.Addr
-	tcpConn           net.Conn
-	sendMu            sync.Mutex
+	peerAddr     netip.Addr
+	tcpConn      net.Conn
+	sendMu       sync.Mutex
+	writeTimeout time.Duration
+
+	// Local Close sets closed under sendMu; other termination paths close
+	// the connection to unblock in-flight writes.
+	closed atomic.Bool
+
 	stateMu           sync.RWMutex
 	srpIDMu           sync.Mutex
 	srpIDHead         uint32
@@ -215,20 +237,21 @@ type Session struct {
 	unknownMsgWindow  time.Duration
 	logger            *logger.Logger
 	state             SessionState
+	createdAt         time.Time
+	establishedAt     time.Time
 
-	// Session lifetime timestamps.
-	createdAt     time.Time
-	establishedAt time.Time
-
-	// syncState is the RFC 8231 LSP-DB synchronization state.
+	// RFC 8231 LSP-DB synchronization state.
 	syncState SyncState
 
-	// initiator records which side started the TCP connection.
+	// Records which side started the TCP connection.
 	initiator SessionInitiator
+
+	// TCP-MD5 authentication status. Set before publication and immutable.
+	tcpMD5 bool
 
 	stats sessionStats
 
-	// Session establishment timers of RFC 5440 §6.2.
+	// RFC 5440 §6.2 session establishment timers.
 	openWait time.Duration
 	keepWait time.Duration
 
@@ -236,10 +259,8 @@ type Session struct {
 	localKeepalive uint8
 	localDeadTimer uint8
 
-	keepaliveRangeEnabled bool
-	minKeepalive          uint8
-	maxKeepalive          uint8
-	allowNegotiation      bool
+	timerPolicy      pcep.TimerPolicy
+	allowNegotiation bool
 
 	localOpen *OpenParams
 	pccOpen   *OpenParams
@@ -250,19 +271,36 @@ type Session struct {
 	ted                     *table.LsTED
 	asn                     uint32
 
-	// onEstablished is called when the session reaches the established state.
+	// tedSource provides the live TED and takes precedence over ted.
+	tedSource func() (ted *table.LsTED, ready bool)
+
+	// reportMu serializes report handling and recomputation.
+	reportMu sync.Mutex
+
+	// srpaBindings records the SR Policy Association identifiers reported
+	// per PLSP-ID (RFC 9862 §4.1, §4.2). Guarded by reportMu.
+	srpaBindings map[uint32]srpaBinding
+
+	// pendingMu guards pendingRecompute.
+	pendingMu        sync.Mutex
+	pendingRecompute map[uint32]*pcep.StateReport
+
+	// onEstablished is called when the session is established.
 	onEstablished func()
 }
 
 // srPolicyIntent stores policy information not reported by PCEP.
 type srPolicyIntent struct {
 	candidatePath table.CandidatePath
+
+	// The symbolic name correlates a PCInitiate request with a PCC-reported
+	// LSP when the PCC reports it before responding (RFC 8231 §7.3.2).
+	initiatedName string
 	expiresAt     time.Time
 }
 
-// rememberSRPolicyIntent records the intent for an SRP-ID.
-// SRP-ID 0 is reserved for unsolicited PCRpt messages and is ignored.
-func (ss *Session) rememberSRPolicyIntent(srpID uint32, candidatePath table.CandidatePath) {
+// rememberSRPolicyIntent records policy intent by SRP-ID.
+func (ss *Session) rememberSRPolicyIntent(srpID uint32, initiatedName string, candidatePath table.CandidatePath) {
 	if srpID == 0 {
 		return
 	}
@@ -274,7 +312,32 @@ func (ss *Session) rememberSRPolicyIntent(srpID uint32, candidatePath table.Cand
 		ss.srPolicyIntents = make(map[uint32]srPolicyIntent)
 	}
 
-	ss.srPolicyIntents[srpID] = srPolicyIntent{candidatePath: candidatePath, expiresAt: time.Now().Add(ss.srPolicyIntentTTL)}
+	ss.srPolicyIntents[srpID] = srPolicyIntent{
+		candidatePath: candidatePath,
+		initiatedName: initiatedName,
+		expiresAt:     time.Now().Add(ss.srPolicyIntentTTL),
+	}
+}
+
+// initiationPending reports whether a PCInitiate for the symbolic name
+// is still tracked, awaiting a solicited PCRpt.
+//
+// Expired intents remain pending until the sweeper removes them.
+func (ss *Session) initiationPending(name string) bool {
+	if name == "" {
+		return false
+	}
+
+	ss.srPolicyIntentsMu.Lock()
+	defer ss.srPolicyIntentsMu.Unlock()
+
+	for _, intent := range ss.srPolicyIntents {
+		if intent.initiatedName == name {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (ss *Session) srPolicyIntentExists(srpID uint32) bool {
@@ -392,6 +455,7 @@ func NewSession(localOpen OpenParams, peerAddr netip.Addr, tcpConn net.Conn, lg 
 		localDeadTimer:         localOpen.DeadTimer,
 		openWait:               openWaitTimer,
 		keepWait:               keepWaitTimer,
+		writeTimeout:           defaultWriteTimeout,
 		createdAt:              time.Now(),
 		srpIDHead:              uint32(1),
 		srpIDMax:               math.MaxUint32,
@@ -457,6 +521,11 @@ func (ss *Session) Established() error {
 	}
 }
 
+// ErrSessionClosed is returned when sending on a terminated session.
+var ErrSessionClosed = errors.New("PCEP session closed")
+
+// sendPCEPMessage serializes writes and terminates the session on write failure,
+// since a partial write leaves the TCP stream unusable (RFC 5440 §4.2.7).
 func (ss *Session) sendPCEPMessage(message pcep.Message) error {
 	byteMessage, err := message.Serialize()
 	if err != nil {
@@ -466,11 +535,86 @@ func (ss *Session) sendPCEPMessage(message pcep.Message) error {
 	ss.sendMu.Lock()
 	defer ss.sendMu.Unlock()
 
-	if _, err := ss.tcpConn.Write(byteMessage); err != nil {
+	if ss.closed.Load() {
+		return ErrSessionClosed
+	}
+
+	if err := ss.write(byteMessage); err != nil {
+		if ss.closed.Swap(true) {
+			return ErrSessionClosed
+		}
+
+		ss.closeConn()
+
+		return err
+	}
+
+	return nil
+}
+
+// The deadline prevents a peer that stops reading from blocking other sends,
+// including Close.
+func (ss *Session) write(b []byte) error {
+	if err := ss.tcpConn.SetWriteDeadline(time.Now().Add(ss.writeTimeout)); err != nil {
+		return fmt.Errorf("set write deadline: %w", err)
+	}
+
+	if _, err := ss.tcpConn.Write(b); err != nil {
 		return fmt.Errorf("write PCEP message: %w", err)
 	}
 
 	return nil
+}
+
+// Terminate sends Close only for an established session, after any in-flight
+// message (RFC 5440 §4.2.7), and closes the connection regardless of success.
+func (ss *Session) Terminate(reason pcep.CloseReason) error {
+	defer ss.closeConn()
+
+	if ss.State() != SessionStateUp {
+		ss.closed.Store(true)
+		return nil
+	}
+
+	closeMessage := pcep.NewCloseMessage(reason)
+
+	byteMessage, err := closeMessage.Serialize()
+	if err != nil {
+		ss.closed.Store(true)
+		return fmt.Errorf("serialize PCEP Close message: %w", err)
+	}
+
+	ss.sendMu.Lock()
+	defer ss.sendMu.Unlock()
+
+	if !ss.closed.CompareAndSwap(false, true) {
+		return nil
+	}
+
+	ss.logger.Debug("Send Close Message",
+		logger.Uint8("reason", uint8(closeMessage.CloseObject.Reason)),
+		logger.String("detail", "See https://www.iana.org/assignments/pcep/pcep.xhtml#close-object-reason-field"))
+
+	if err := ss.write(byteMessage); err != nil {
+		return err
+	}
+
+	ss.stats.inc(&ss.stats.closeSent)
+
+	return nil
+}
+
+// abort terminates the session without sending Close. It does not wait on
+// sendMu, allowing an in-flight write to be interrupted.
+func (ss *Session) abort() {
+	ss.closed.Store(true)
+	ss.closeConn()
+}
+
+func (ss *Session) closeConn() {
+	if err := ss.tcpConn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+		ss.logger.Warn("failed to close TCP connection", logger.Error(err))
+	}
 }
 
 // maxLocalOpenRetries limits resends of Pola's Open after adopting a peer's
@@ -847,6 +991,23 @@ func (ss *Session) adoptProposedOpen(proposedOpen *pcep.OpenObject, neg *openNeg
 			proposed.Keepalive, proposed.DeadTimer)
 	}
 
+	// The adopted values become Pola's advertised timers and must satisfy
+	// the advertised timer rules. With Keepalive 0, DeadTimer SHOULD be 0
+	// (RFC 5440 §7.3).
+	if proposed.Keepalive == 0 && proposed.DeadTimer != 0 {
+		ss.logger.Debug("peer proposed Keepalive=0 with a nonzero DeadTimer; advertising DeadTimer=0 (RFC 5440 §7.3)",
+			logger.Uint8("deadtimer", proposed.DeadTimer))
+
+		proposed.DeadTimer = 0
+	}
+
+	if err := pcep.ValidateTimers(proposed.Keepalive, &proposed.DeadTimer); err != nil {
+		ss.sendPCErrBestEffort(pcepErrorValueUnacceptableProposal)
+
+		return fmt.Errorf("peer proposed session characteristics Pola cannot advertise (Keepalive=%d, DeadTimer=%d): %w",
+			proposed.Keepalive, proposed.DeadTimer, err)
+	}
+
 	ss.stateMu.Lock()
 	ss.localKeepalive = proposed.Keepalive
 	ss.localDeadTimer = proposed.DeadTimer
@@ -991,52 +1152,12 @@ func (ss *Session) messageDeadline() time.Time {
 	return deadline
 }
 
-// validTimerRelationship reports whether Keepalive and DeadTimer are valid.
-// DeadTimer is ignored when Keepalive is 0 (RFC 5440 §7.3); otherwise it
-// must exceed Keepalive (§6.3).
-func validTimerRelationship(open OpenParams) bool {
-	if open.Keepalive == 0 {
-		return true
-	}
-
-	return open.DeadTimer == 0 || open.DeadTimer > open.Keepalive
-}
-
 func (ss *Session) acceptableOpen(peerOpen OpenParams) bool {
-	if !validTimerRelationship(peerOpen) {
-		return false
-	}
-
-	if !ss.keepaliveRangeEnabled {
-		return true
-	}
-
-	return peerOpen.Keepalive >= ss.minKeepalive && peerOpen.Keepalive <= ss.maxKeepalive
-}
-
-func (ss *Session) proposedTimers(peerOpen OpenParams) (keepalive, deadTimer uint8) {
-	keepalive = peerOpen.Keepalive
-
-	if ss.keepaliveRangeEnabled {
-		switch {
-		case keepalive < ss.minKeepalive:
-			keepalive = ss.minKeepalive
-		case keepalive > ss.maxKeepalive:
-			keepalive = ss.maxKeepalive
-		}
-	}
-
-	deadTimer = pcep.DeadTimerFor(keepalive)
-	if deadTimer <= keepalive {
-		// No 8-bit DeadTimer exceeds keepalive (e.g. keepalive=255), so use 0.
-		deadTimer = 0
-	}
-
-	return keepalive, deadTimer
+	return ss.timerPolicy.Accepts(peerOpen.Keepalive, peerOpen.DeadTimer)
 }
 
 func (ss *Session) proposeAcceptableOpen(peerOpen OpenParams) error {
-	keepalive, deadTimer := ss.proposedTimers(peerOpen)
+	keepalive, deadTimer := ss.timerPolicy.Propose(peerOpen.Keepalive)
 	openObject := pcep.NewOpenObject(peerOpen.SessionID, keepalive, deadTimer, nil)
 
 	pcerrMessage := pcep.NewPCErrMessageWithOpen(pcepErrorTypeSessionEstablishmentFailure, pcepErrorValueUnacceptableNegotiable, openObject)
@@ -1070,23 +1191,6 @@ func (ss *Session) SendKeepalive() error {
 	return nil
 }
 
-// SendClose sends a PCEP Close message with the given reason.
-func (ss *Session) SendClose(reason pcep.CloseReason) error {
-	closeMessage := pcep.NewCloseMessage(reason)
-
-	ss.logger.Debug("Send Close Message",
-		logger.Uint8("reason", uint8(closeMessage.CloseObject.Reason)),
-		logger.String("detail", "See https://www.iana.org/assignments/pcep/pcep.xhtml#close-object-reason-field"))
-
-	if err := ss.sendPCEPMessage(closeMessage); err != nil {
-		return err
-	}
-
-	ss.stats.inc(&ss.stats.closeSent)
-
-	return nil
-}
-
 // SendPCErr sends a PCEP Error message carrying the given Error-Type and Error-value.
 func (ss *Session) SendPCErr(errorType, errorValue uint8) error {
 	pcerrMessage := pcep.NewPCErrMessage(errorType, errorValue, nil)
@@ -1105,17 +1209,20 @@ func (ss *Session) SendPCErr(errorType, errorValue uint8) error {
 	return nil
 }
 
+var errMalformedMessage = errors.New("malformed PCEP message")
+
+func (ss *Session) malformed(err error) error {
+	ss.stats.inc(&ss.stats.corruptRcvd)
+
+	return fmt.Errorf("%w: %w", errMalformedMessage, err)
+}
+
 // ReceivePCEPMessage reads and dispatches PCEP messages until the session ends.
 func (ss *Session) ReceivePCEPMessage() error {
 	for {
 		done, err := ss.receiveOnePCEPMessage()
 		if err != nil {
-			if isDeadlineExceeded(err) {
-				// DeadTimer expiry terminates the session (RFC 5440 §6.8).
-				if closeErr := ss.SendClose(pcep.CloseReasonDeadTimerExpired); closeErr != nil {
-					ss.logger.Debug("ERROR! Send Close Message", logger.Error(closeErr))
-				}
-			}
+			ss.terminateOnReceiveError(err)
 
 			return err
 		}
@@ -1123,6 +1230,25 @@ func (ss *Session) ReceivePCEPMessage() error {
 		if done {
 			return nil
 		}
+	}
+}
+
+// RFC 5440 §6.8 and Appendix A (UP state) require Close for DeadTimer
+// expiry and malformed messages. Other failures leave the connection unusable.
+func (ss *Session) terminateOnReceiveError(err error) {
+	var reason pcep.CloseReason
+
+	switch {
+	case isDeadlineExceeded(err):
+		reason = pcep.CloseReasonDeadTimerExpired
+	case errors.Is(err, errMalformedMessage):
+		reason = pcep.CloseReasonMalformedPCEPMessage
+	default:
+		return
+	}
+
+	if closeErr := ss.Terminate(reason); closeErr != nil {
+		ss.logger.Debug("ERROR! Send Close Message", logger.Error(closeErr))
 	}
 }
 
@@ -1200,8 +1326,7 @@ func (ss *Session) receivePCErr(messageLength uint16, deadline time.Time) error 
 
 	pcerrMessage := &pcep.PCErrMessage{}
 	if err := pcerrMessage.DecodeFromBytes(bytePCErrMessageBody); err != nil {
-		ss.stats.inc(&ss.stats.corruptRcvd)
-		return err
+		return ss.malformed(err)
 	}
 
 	ss.handlePCErr(pcerrMessage)
@@ -1217,9 +1342,11 @@ func (ss *Session) receiveClose(messageLength uint16, deadline time.Time) error 
 
 	closeMessage := &pcep.CloseMessage{}
 	if err := closeMessage.DecodeFromBytes(byteCloseMessageBody); err != nil {
-		ss.stats.inc(&ss.stats.corruptRcvd)
-		return err
+		return ss.malformed(err)
 	}
+
+	// RFC 5440 §6.8: no further messages may be sent after receiving Close.
+	ss.abort()
 
 	ss.logger.Debug("Received Close",
 		logger.String("reason", closeMessage.CloseObject.Reason.String()),
@@ -1254,7 +1381,7 @@ func (ss *Session) handleUnsupportedMessage(commonHeader *pcep.CommonHeader, dea
 	}
 
 	if ss.recordUnknownMessage() {
-		if err := ss.SendClose(pcep.CloseReasonTooManyUnrecognizedPCEPMessages); err != nil {
+		if err := ss.Terminate(pcep.CloseReasonTooManyUnrecognizedPCEPMessages); err != nil {
 			ss.logger.Debug("ERROR! Send Close Message", logger.Error(err))
 		}
 
@@ -1272,8 +1399,7 @@ func (ss *Session) readCommonHeader(deadline time.Time) (*pcep.CommonHeader, err
 
 	commonHeader := &pcep.CommonHeader{}
 	if err := commonHeader.DecodeFromBytes(commonHeaderBytes); err != nil {
-		ss.stats.inc(&ss.stats.corruptRcvd)
-		return nil, err
+		return nil, ss.malformed(err)
 	}
 
 	return commonHeader, nil
@@ -1329,11 +1455,14 @@ func (ss *Session) handlePCRpt(length uint16, deadline time.Time) error {
 
 	message := pcep.NewPCRptMessage()
 	if err := message.DecodeFromBytes(messageBodyBytes); err != nil {
-		ss.stats.inc(&ss.stats.corruptRcvd)
-		return err
+		return ss.malformed(err)
 	}
 
 	for _, sr := range message.StateReports {
+		if err := ss.rejectSRPolicyAssociationWithoutCapability(sr); err != nil {
+			return err
+		}
+
 		if err := ss.handleStateReport(sr, message); err != nil {
 			ss.logger.Warn("Failed to handle state report",
 				logger.Uint32("plspID", sr.LSPObject.PlspID), logger.Error(err))
@@ -1344,7 +1473,14 @@ func (ss *Session) handlePCRpt(length uint16, deadline time.Time) error {
 }
 
 func (ss *Session) handleStateReport(sr *pcep.StateReport, message *pcep.PCRptMessage) error {
+	ss.reportMu.Lock()
+	defer ss.reportMu.Unlock()
+
 	if err := ss.rejectUnsupportedAssocTypes(sr.AssociationObjects); err != nil {
+		return err
+	}
+
+	if err := ss.validateSRPolicyAssociation(sr); err != nil {
 		return err
 	}
 
@@ -1363,7 +1499,42 @@ func (ss *Session) handleStateReport(sr *pcep.StateReport, message *pcep.PCRptMe
 	}
 }
 
-// rejectUnsupportedAssocTypes reports unsupported ASSOCIATION types.
+// RFC 9862 §5.1 requires an exchanged SRPOLICY-CAPABILITY TLV.
+// Pre-RFC 9862 PCCs that advertise the association type in
+// ASSOC-TYPE-LIST are tolerated. Vendor-specific association types are
+// not subject to this check.
+func (ss *Session) rejectSRPolicyAssociationWithoutCapability(sr *pcep.StateReport) error {
+	hasSRPA := slices.ContainsFunc(sr.AssociationObjects, func(assoc *pcep.AssociationObject) bool {
+		return assoc != nil && assoc.AssocType == pcep.AssocTypeSRPolicyAssociation
+	})
+
+	localCaps, peerCaps := ss.AdvertisedCapabilities(), ss.ReceivedCapabilities()
+	if !hasSRPA || pcep.SRPolicyCapabilityExchanged(localCaps, peerCaps) {
+		return nil
+	}
+
+	if pcep.SRPolicyAssociationTypeExchanged(localCaps, peerCaps) {
+		ss.logger.Debug("Accepting SR Policy Association from a PCC that lists it in ASSOC-TYPE-LIST but omits SRPOLICY-CAPABILITY",
+			logger.Uint32("plspID", sr.LSPObject.PlspID))
+
+		return nil
+	}
+
+	ss.logger.Warn("Received SR Policy Association without an exchanged SRPOLICY-CAPABILITY TLV; closing the session",
+		logger.Uint32("plspID", sr.LSPObject.PlspID))
+
+	if err := ss.SendPCErr(pcepErrorTypeInvalidObject, pcepErrorValueMissingSRPolicyCapability); err != nil {
+		ss.logger.Debug("ERROR! Send PCErr Message", logger.Error(err))
+	}
+
+	if err := ss.Terminate(pcep.CloseReasonNoExplanationProvided); err != nil {
+		ss.logger.Debug("ERROR! Send Close Message", logger.Error(err))
+	}
+
+	return fmt.Errorf("received SR Policy Association for PlspID %d without an exchanged SRPOLICY-CAPABILITY TLV (RFC 9862 §5.1)",
+		sr.LSPObject.PlspID)
+}
+
 func (ss *Session) rejectUnsupportedAssocTypes(assocs []*pcep.AssociationObject) error {
 	for _, assoc := range assocs {
 		if assoc == nil || slices.Contains(acceptedAssocTypes, assoc.AssocType) {
@@ -1381,8 +1552,15 @@ func (ss *Session) rejectUnsupportedAssocTypes(assocs []*pcep.AssociationObject)
 	return nil
 }
 
-// srPolicyAssociation returns the first accepted ASSOCIATION object.
+// srPolicyAssociation returns the RFC 9862 SR Policy Association if present.
+// Otherwise, it returns the first accepted vendor-specific association.
 func srPolicyAssociation(sr *pcep.StateReport) *pcep.AssociationObject {
+	for _, assoc := range sr.AssociationObjects {
+		if assoc != nil && assoc.AssocType == pcep.AssocTypeSRPolicyAssociation {
+			return assoc
+		}
+	}
+
 	for _, assoc := range sr.AssociationObjects {
 		if assoc != nil && slices.Contains(acceptedAssocTypes, assoc.AssocType) {
 			return assoc
@@ -1396,10 +1574,17 @@ func (ss *Session) handleSynchronization(sr *pcep.StateReport, message *pcep.PCR
 	ss.setSyncState(SyncStateOngoing)
 	ss.logger.Debug("Synchronize SR Policy information", logger.Any("Message", message))
 
+	if !isDelegatedSRPolicyWithoutPath(sr) {
+		ss.dropPendingRecompute(sr)
+		return ss.handleReportedSRPolicy(sr)
+	}
+
 	if err := ss.RegisterSRPolicy(sr); err != nil {
-		ss.logger.Error("Failed to register SR Policy during synchronization", logger.Error(err), logger.Uint32("plspID", sr.LSPObject.PlspID))
 		return err
 	}
+
+	// RFC 8231 §5.6 delays PCUpd until synchronization is complete.
+	ss.deferRecompute(sr)
 
 	return nil
 }
@@ -1407,6 +1592,7 @@ func (ss *Session) handleSynchronization(sr *pcep.StateReport, message *pcep.PCR
 func (ss *Session) handleFinishSynchronization() {
 	ss.logger.Debug("Finish PCRpt state synchronization")
 	ss.setSynced()
+	ss.recomputePendingLocked()
 }
 
 // IsSynced reports whether the session has finished PCRpt state synchronization.
@@ -1513,6 +1699,17 @@ func (ss *Session) LocalOpen() (OpenParams, bool) {
 	return *ss.localOpen, true
 }
 
+// srPolicyEncoding returns the SR Policy encoding used on this session.
+// RFC 9862 §4 requires the SR Policy Association for every SR Policy LSP
+// when SRPOLICY-CAPABILITY is negotiated, overriding legacy vendor encodings.
+func (ss *Session) srPolicyEncoding() pcep.PccType {
+	if pcep.SRPolicyAssociationNegotiated(ss.AdvertisedCapabilities(), ss.ReceivedCapabilities()) {
+		return pcep.RFCCompliant
+	}
+
+	return ss.PccType()
+}
+
 // PccOpen returns the session characteristics the PCC advertised.
 func (ss *Session) PccOpen() (OpenParams, bool) {
 	ss.stateMu.RLock()
@@ -1591,13 +1788,14 @@ func (snap sessionSnapshot) keepaliveInterval() uint8 {
 	return effectiveKeepalive(snap.localOpen.Keepalive, snap.localOpen.DeadTimer)
 }
 
-// readDeadline returns the deadline derived from the peer's DeadTimer.
-func (snap sessionSnapshot) readDeadline() time.Duration {
-	if snap.pccOpen == nil || snap.pccOpen.Keepalive == 0 || snap.pccOpen.DeadTimer == 0 {
+// deadTimer returns the peer's DeadTimer in seconds, or 0 when the peer
+// disabled it.
+func (snap sessionSnapshot) deadTimer() uint8 {
+	if snap.pccOpen == nil || snap.pccOpen.Keepalive == 0 {
 		return 0
 	}
 
-	return time.Duration(snap.pccOpen.DeadTimer) * time.Second
+	return snap.pccOpen.DeadTimer
 }
 
 // ReceivedCapabilities returns a snapshot of the capabilities advertised by the PCC.
@@ -1627,19 +1825,150 @@ func (ss *Session) handleStatefulPCERequest(sr *pcep.StateReport) error {
 		return err
 	}
 
+	// The acknowledged attributes supersede any report queued for recomputation.
+	ss.dropPendingRecompute(sr)
+
 	return nil
 }
 
-// Receive SR Policy with PLSP-ID.
+func (ss *Session) currentTED() (ted *table.LsTED, ready bool) {
+	if ss.tedSource != nil {
+		return ss.tedSource()
+	}
+
+	return ss.ted, ss.ted != nil
+}
+
+func (ss *Session) deferRecompute(sr *pcep.StateReport) {
+	if ss.isStalePolicyReport(sr) {
+		return
+	}
+
+	ss.pendingMu.Lock()
+	defer ss.pendingMu.Unlock()
+
+	if ss.pendingRecompute == nil {
+		ss.pendingRecompute = make(map[uint32]*pcep.StateReport)
+	}
+
+	plspID := sr.LSPObject.PlspID
+	if prev, ok := ss.pendingRecompute[plspID]; !ok || prev.LSPObject.LSPID <= sr.LSPObject.LSPID {
+		ss.pendingRecompute[plspID] = sr
+	}
+}
+
+func (ss *Session) isStalePolicyReport(sr *pcep.StateReport) bool {
+	ss.srPoliciesMu.RLock()
+	defer ss.srPoliciesMu.RUnlock()
+
+	p, ok := ss.searchSRPolicyLocked(sr.LSPObject.PlspID)
+
+	return ok && p.LSPID > sr.LSPObject.LSPID
+}
+
+// dropPendingRecompute preserves pending work when sr is older than the registered policy.
+func (ss *Session) dropPendingRecompute(sr *pcep.StateReport) {
+	if ss.isStalePolicyReport(sr) {
+		return
+	}
+
+	ss.pendingMu.Lock()
+	defer ss.pendingMu.Unlock()
+
+	delete(ss.pendingRecompute, sr.LSPObject.PlspID)
+}
+
+func (ss *Session) takePendingRecompute() []*pcep.StateReport {
+	ss.pendingMu.Lock()
+	defer ss.pendingMu.Unlock()
+
+	reports := make([]*pcep.StateReport, 0, len(ss.pendingRecompute))
+	for _, sr := range ss.pendingRecompute {
+		reports = append(reports, sr)
+	}
+
+	ss.pendingRecompute = nil
+
+	slices.SortFunc(reports, func(a, b *pcep.StateReport) int {
+		return cmp.Compare(a.LSPObject.PlspID, b.LSPObject.PlspID)
+	})
+
+	return reports
+}
+
+func (ss *Session) recomputePending() {
+	ss.reportMu.Lock()
+	defer ss.reportMu.Unlock()
+
+	ss.recomputePendingLocked()
+}
+
+// recomputePendingLocked requires reportMu to be held.
+func (ss *Session) recomputePendingLocked() {
+	if _, ready := ss.currentTED(); !ready || ss.SyncState() == SyncStateOngoing {
+		return
+	}
+
+	for _, sr := range ss.takePendingRecompute() {
+		plspID := sr.LSPObject.PlspID
+
+		// Do not overwrite an explicit path acknowledged after the report was queued.
+		if ss.hasExplicitPath(plspID) {
+			continue
+		}
+
+		ss.logger.Debug("Recompute deferred SR Policy", logger.Uint32("plspID", plspID))
+
+		if err := ss.handleSRPolicyWithPLSPID(sr); err != nil {
+			ss.logger.Warn("Failed to recompute deferred SR Policy",
+				logger.Uint32("plspID", plspID), logger.Error(err))
+		}
+	}
+}
+
 func (ss *Session) handleSRPolicyWithPLSPID(sr *pcep.StateReport) error {
 	ss.logger.Debug("Received SR Policy", logger.Uint32("plspID", sr.LSPObject.PlspID))
 
-	// Skip path computation for removed SR Policies, unavailable TED, or explicit paths.
-	if sr.LSPObject.RFlag || ss.ted == nil || ss.hasExplicitPath(sr.LSPObject.PlspID) {
+	// PCUpd is only valid for delegated LSPs (RFC 8231 §5.7, §5.8.3).
+	if !sr.LSPObject.DFlag {
+		ss.logger.Debug("LSP not delegated, not recomputing", logger.Uint32("plspID", sr.LSPObject.PlspID))
+		ss.dropPendingRecompute(sr)
+
 		return ss.handleReportedSRPolicy(sr)
 	}
 
-	computedSegmentList, err := ss.computePathFromTED(sr)
+	// Ignore early PCRpt recomputation to preserve the requested path.
+	// Match by symbolic name because the report has no SRP-ID.
+	if !sr.LSPObject.RFlag && ss.initiationPending(sr.LSPObject.Name) {
+		ss.logger.Debug("Report precedes the response to PCInitiate, not recomputing",
+			logger.Uint32("plspID", sr.LSPObject.PlspID), logger.String("name", sr.LSPObject.Name))
+
+		if err := ss.handleReportedSRPolicy(sr); err != nil {
+			ss.logger.Debug("Report not registered before the PCInitiate response", logger.Error(err))
+		}
+
+		return nil
+	}
+
+	ted, ready := ss.currentTED()
+
+	// Skip path computation for removed SR Policies, disabled TED, or explicit paths.
+	if sr.LSPObject.RFlag || ted == nil || ss.hasExplicitPath(sr.LSPObject.PlspID) {
+		ss.dropPendingRecompute(sr)
+		return ss.handleReportedSRPolicy(sr)
+	}
+
+	// Defer path computation until the TED is synchronized.
+	if !ready {
+		ss.logger.Debug("TED not synchronized yet, deferring path computation", logger.Uint32("plspID", sr.LSPObject.PlspID))
+		ss.deferRecompute(sr)
+
+		return ss.handleReportedSRPolicy(sr)
+	}
+
+	ss.dropPendingRecompute(sr)
+
+	computedSegmentList, err := ss.computePathFromTED(sr, ted)
 	if err != nil {
 		ss.logger.Error("Failed to compute path from TED", logger.Error(err))
 		return err
@@ -1651,25 +1980,62 @@ func (ss *Session) handleSRPolicyWithPLSPID(sr *pcep.StateReport) error {
 		return err
 	}
 
+	reportedEro := sr.EroObject
 	sr.EroObject = eroObject
 
-	if err := ss.RegisterSRPolicy(sr); err != nil {
-		ss.logger.Error("Failed to register SR Policy", logger.Error(err), logger.Uint32("plspID", sr.LSPObject.PlspID))
+	policy, err := ss.policyToUpdate(sr)
+	if err != nil {
+		ss.logger.Error("Failed to build SR Policy for PC update", logger.Error(err), logger.Uint32("plspID", sr.LSPObject.PlspID))
 		return err
 	}
 
-	policy, found := ss.SearchSRPolicy(sr.LSPObject.PlspID)
-	if !found {
-		ss.logger.Warn("SR Policy not found after registration", logger.Uint32("plspID", sr.LSPObject.PlspID))
-		return fmt.Errorf("SR Policy %d not found after registration", sr.LSPObject.PlspID)
-	}
-
-	if err := ss.SendPCUpdate(*policy); err != nil {
+	// Do not store the computed path until PCUpd succeeds.
+	if err := ss.SendPCUpdate(policy); err != nil {
 		ss.logger.Error("Failed to send PC update", logger.Uint32("plspID", sr.LSPObject.PlspID), logger.Error(err))
+
+		sr.EroObject = reportedEro
+		if regErr := ss.RegisterSRPolicy(sr); regErr != nil {
+			ss.logger.Debug("Reported SR Policy not registered", logger.Uint32("plspID", sr.LSPObject.PlspID), logger.Error(regErr))
+		}
+
 		return err
 	}
 
-	return nil
+	return ss.RegisterSRPolicy(sr)
+}
+
+func (ss *Session) policyToUpdate(sr *pcep.StateReport) (table.SRPolicy, error) {
+	segmentList, err := validateSegmentList(sr)
+	if err != nil {
+		return table.SRPolicy{}, err
+	}
+
+	_, preference := ss.resolveColorPreference(sr)
+
+	ss.srPoliciesMu.RLock()
+	stored, found := ss.searchSRPolicyLocked(sr.LSPObject.PlspID)
+
+	var policy table.SRPolicy
+	if found {
+		policy = *stored
+	}
+
+	ss.srPoliciesMu.RUnlock()
+
+	if !found {
+		src, dst, err := reportEndpoints(sr)
+		if err != nil {
+			return table.SRPolicy{}, err
+		}
+
+		policy = table.SRPolicy{PlspID: sr.LSPObject.PlspID, Headend: src, Endpoint: dst}
+	}
+
+	policy.Name = sr.LSPObject.Name
+	policy.SegmentList = segmentList
+	policy.CandidatePath.Preference = preference
+
+	return policy, nil
 }
 
 // Register (or delete) an SR Policy exactly as reported by the PCC.
@@ -1684,26 +2050,14 @@ func (ss *Session) handleReportedSRPolicy(sr *pcep.StateReport) error {
 	return nil
 }
 
-func (ss *Session) computePathFromTED(sr *pcep.StateReport) ([]table.Segment, error) {
-	if ss.ted == nil {
+func (ss *Session) computePathFromTED(sr *pcep.StateReport, ted *table.LsTED) ([]table.Segment, error) {
+	if ted == nil {
 		return nil, errors.New("TED not available")
 	}
 
-	srcRouterID, dstRouterID, err := ss.extractSrcDstRouterIDs(sr)
+	srcRouterID, dstRouterID, err := ss.extractSrcDstRouterIDs(sr, ted)
 	if err != nil {
 		return nil, fmt.Errorf("failed to extract router IDs: %w", err)
-	}
-
-	metricType := ss.selectMetricType(sr)
-
-	var waypoints []table.Waypoint
-
-	if cp, ok := ss.storedCandidatePath(sr.LSPObject.PlspID); ok && cp.Dynamic != nil {
-		if cp.Dynamic.Metric != table.UnspecifiedMetric && cp.Dynamic.Metric.IsValid() {
-			metricType = cp.Dynamic.Metric
-		}
-
-		waypoints = cp.Dynamic.Waypoints
 	}
 
 	plane, err := ss.planeFromReport(sr)
@@ -1711,23 +2065,36 @@ func (ss *Session) computePathFromTED(sr *pcep.StateReport) ([]table.Segment, er
 		return nil, fmt.Errorf("resolve underlay plane: %w", err)
 	}
 
+	metricType := table.UnspecifiedMetric
+
+	var waypoints []table.Waypoint
+
+	if cp, ok := ss.storedCandidatePath(sr.LSPObject.PlspID); ok && cp.Dynamic != nil {
+		waypoints = cp.Dynamic.Waypoints
+	}
+
+	// Flex-Algo uses the metric defined by the FAD. Only default SPF
+	// takes the metric from the report or stored candidate path.
+	if !plane.Algorithm.IsFlexAlgo() {
+		metricType = ss.selectMetricType(sr)
+
+		if cp, ok := ss.storedCandidatePath(sr.LSPObject.PlspID); ok && cp.Dynamic != nil &&
+			cp.Dynamic.Metric != table.UnspecifiedMetric && cp.Dynamic.Metric.IsValid() {
+			metricType = cp.Dynamic.Metric
+		}
+	}
+
 	ss.logger.Debug("Computed CSPF parameters",
 		logger.String("srcRouterID", srcRouterID),
 		logger.String("dstRouterID", dstRouterID),
 		logger.String("metricType", metricType.String()),
 		logger.String("family", plane.Family.String()),
-		logger.String("dataPlane", plane.DataPlane.String()))
+		logger.String("dataPlane", plane.DataPlane.String()),
+		logger.String("algorithm", plane.Algorithm.String()))
 
-	scope := cspf.PathScope{Plane: plane}
-
-	var segmentList []table.Segment
-
-	if len(waypoints) > 0 {
-		segmentList, err = cspf.WithLooseSourceRouting(srcRouterID, dstRouterID, waypoints, metricType, scope, ss.ted)
-	} else {
-		segmentList, err = cspf.CSPF(srcRouterID, dstRouterID, metricType, scope, ss.ted)
-	}
-
+	segmentList, err := cspf.Compute(ted, cspf.Request{
+		Src: srcRouterID, Dst: dstRouterID, Waypoints: waypoints, Plane: plane, Metric: metricType,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("CSPF computation failed: %w", err)
 	}
@@ -1801,7 +2168,7 @@ func (ss *Session) dataPlaneFromPeerCapabilities(af table.AddressFamily) (table.
 	}
 }
 
-func (ss *Session) extractSrcDstRouterIDs(sr *pcep.StateReport) (srcRouterID, dstRouterID string, err error) {
+func (ss *Session) extractSrcDstRouterIDs(sr *pcep.StateReport, ted *table.LsTED) (srcRouterID, dstRouterID string, err error) {
 	var srcAddr, dstAddr netip.Addr
 
 	if sr.LSPObject.SrcAddr.IsValid() {
@@ -1816,8 +2183,8 @@ func (ss *Session) extractSrcDstRouterIDs(sr *pcep.StateReport) (srcRouterID, ds
 		return "", "", errors.New("could not extract valid source and destination addresses")
 	}
 
-	routerIDIndex := ss.ted.RouterIDIndex()
-	addrIndex := ss.ted.AddressRouterIDIndex()
+	routerIDIndex := ted.RouterIDIndex()
+	addrIndex := ted.AddressRouterIDIndex()
 
 	srcRouterID, err = ss.findRouterIDFromAddress(routerIDIndex, addrIndex, srcAddr)
 	if err != nil {
@@ -1971,6 +2338,43 @@ func peerMaxSIDs(caps []pcep.CapabilityInterface, pst pcep.Pst) (maxSIDs uint8, 
 	return 0, false
 }
 
+// peerSupportsNAI reports whether the peer supports NAI resolution for pst.
+func peerSupportsNAI(caps []pcep.CapabilityInterface, pst pcep.Pst) bool {
+	var depthCap sidDepthCapability
+
+	if pstCap := firstPathSetupTypeCapability(caps); pstCap != nil {
+		depthCap = firstSIDDepthCapability(pstCap.SubCapabilities(), pst)
+	} else {
+		depthCap = firstSIDDepthCapability(caps, pst)
+	}
+
+	switch c := depthCap.(type) {
+	case *pcep.SRPCECapability:
+		return c.IsNAISupported
+	case *pcep.SRv6PCECapability:
+		return c.IsNAISupported
+	}
+
+	return false
+}
+
+func hasSIDAbsentSegment(segmentList []table.Segment) bool {
+	for _, seg := range segmentList {
+		switch s := seg.(type) {
+		case table.SegmentSRMPLS:
+			if s.SidAbsent {
+				return true
+			}
+		case table.SegmentSRv6:
+			if s.SidAbsent {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
 func (ss *Session) validatePathSetupTypeForPeer(segmentList []table.Segment) error {
 	pst, ok := pcep.PathSetupTypeForSegments(segmentList)
 	if !ok {
@@ -1987,7 +2391,7 @@ func (ss *Session) validatePathSetupTypeForPeer(segmentList []table.Segment) err
 
 // Juniper legacy SR Policy encoding supports only IPv4 endpoints, even on IPv6 PCEP sessions (RFC 8697).
 func (ss *Session) validateEndpointFamilyForPeer(endpoint netip.Addr) error {
-	if ss.pccType == pcep.JuniperLegacy && !endpoint.Is4() {
+	if ss.srPolicyEncoding() == pcep.JuniperLegacy && !endpoint.Is4() {
 		return fmt.Errorf("the PCC uses Juniper legacy SR Policy encoding, which only supports IPv4 endpoints: got %s", endpoint)
 	}
 
@@ -2003,6 +2407,10 @@ func (ss *Session) validateSegmentListForPeer(segmentList []table.Segment) error
 	pst, ok := pcep.PathSetupTypeForSegments(segmentList)
 	if !ok {
 		return nil
+	}
+
+	if hasSIDAbsentSegment(segmentList) && !peerSupportsNAI(ss.ReceivedCapabilities(), pst) {
+		return fmt.Errorf("segment list has SID-absent segments, but the PCC did not advertise NAI resolution for %s", pst)
 	}
 
 	if maxSIDs, ok := peerMaxSIDs(ss.ReceivedCapabilities(), pst); ok && len(segmentList) > int(maxSIDs) {
@@ -2077,7 +2485,7 @@ func nextUnusedSRPID(
 }
 
 // allocateSRPID allocates an unused SRP-ID and records its intent.
-func (ss *Session) allocateSRPID(candidatePath table.CandidatePath) (uint32, error) {
+func (ss *Session) allocateSRPID(initiatedName string, candidatePath table.CandidatePath) (uint32, error) {
 	ss.srpIDMu.Lock()
 	defer ss.srpIDMu.Unlock()
 
@@ -2087,7 +2495,7 @@ func (ss *Session) allocateSRPID(candidatePath table.CandidatePath) (uint32, err
 	}
 
 	ss.srpIDHead = nextHead
-	ss.rememberSRPolicyIntent(srpID, candidatePath)
+	ss.rememberSRPolicyIntent(srpID, initiatedName, candidatePath)
 
 	return srpID, nil
 }
@@ -2110,7 +2518,12 @@ func (ss *Session) SendPCInitiate(srPolicy table.SRPolicy, lspDelete bool) error
 		}
 	}
 
-	srpID, err := ss.allocateSRPID(srPolicy.CandidatePath)
+	var initiatedName string
+	if !lspDelete {
+		initiatedName = srPolicy.Name
+	}
+
+	srpID, err := ss.allocateSRPID(initiatedName, srPolicy.CandidatePath)
 	if err != nil {
 		return err
 	}
@@ -2119,7 +2532,12 @@ func (ss *Session) SendPCInitiate(srPolicy table.SRPolicy, lspDelete bool) error
 	if lspDelete {
 		pcinitiateMessage, err = pcep.NewPCInitiateDeleteMessage(srpID, srPolicy)
 	} else {
-		pcinitiateMessage, err = pcep.NewPCInitiateMessage(srpID, srPolicy, pcep.VendorSpecific(ss.pccType), pcep.OriginatorASN(ss.asn), pcep.OriginatorAddr(ss.localAddr()))
+		localCaps, peerCaps := ss.AdvertisedCapabilities(), ss.ReceivedCapabilities()
+		pcinitiateMessage, err = pcep.NewPCInitiateMessage(srpID, srPolicy,
+			pcep.VendorSpecific(ss.srPolicyEncoding()), pcep.OriginatorASN(ss.asn), pcep.OriginatorAddr(ss.localAddr()),
+			pcep.LocalCapabilities(localCaps),
+			pcep.PeerColorCapability(pcep.HasColorCapability(peerCaps)),
+			pcep.SRPolicyAssociation(pcep.SRPolicyAssociationTypeExchanged(localCaps, peerCaps)))
 	}
 
 	if err != nil {
@@ -2145,7 +2563,7 @@ func (ss *Session) SendPCUpdate(srPolicy table.SRPolicy) error {
 		return fmt.Errorf("cannot update SR policy %q: %w", srPolicy.Name, err)
 	}
 
-	srpID, err := ss.allocateSRPID(srPolicy.CandidatePath)
+	srpID, err := ss.allocateSRPID("", srPolicy.CandidatePath)
 	if err != nil {
 		return err
 	}
@@ -2182,38 +2600,51 @@ func (ss *Session) RegisterSRPolicy(sr *pcep.StateReport) error {
 }
 
 // resolveColorPreference returns the color and preference for the SR Policy.
-func (ss *Session) resolveColorPreference(sr *pcep.StateReport) (color, preference uint32) {
-	if ss.pccType == pcep.CiscoLegacy {
-		// Cisco legacy mode: get color and preference from Vendor Information Object
-		color = sr.VendorInformationObject.Color()
-		preference = sr.VendorInformationObject.Preference()
-	} else {
-		// Check if PCC supports color capability
-		hasColor := false
+// A nil color or preference means the PCC did not report one.
+func (ss *Session) resolveColorPreference(sr *pcep.StateReport) (color, preference *uint32) {
+	if ss.srPolicyEncoding() == pcep.CiscoLegacy {
+		return reportedValue(sr.VendorInformationObject.Color()), reportedValue(sr.VendorInformationObject.Preference())
+	}
 
-		for _, cap := range ss.receivedPccCapabilities {
-			if c, ok := cap.(*pcep.StatefulPCECapability); ok && c.ColorCapability {
-				hasColor = true
-				break
-			}
-		}
+	assoc := srPolicyAssociation(sr)
+	if assoc != nil {
+		color = reportedValue(assoc.Color())
+		preference = associationPreference(assoc)
 
-		var assocColor uint32
-		if assoc := srPolicyAssociation(sr); assoc != nil {
-			assocColor = assoc.Color()
-			preference = assoc.Preference()
-		}
-
-		// SR Policy Association color takes precedence
-		switch {
-		case assocColor != 0:
-			color = assocColor
-		case hasColor:
-			color = sr.LSPObject.Color()
+		// RFC 9863 §2 requires ignoring the COLOR TLV when an SR Policy Association is present.
+		if assoc.AssocType == pcep.AssocTypeSRPolicyAssociation {
+			return color, preference
 		}
 	}
 
+	// For vendor associations, prefer the association color over the COLOR TLV.
+	if color == nil && pcep.HasColorCapability(ss.receivedPccCapabilities) {
+		color = reportedValue(sr.LSPObject.Color())
+	}
+
 	return color, preference
+}
+
+func reportedValue(v uint32, ok bool) *uint32 {
+	if !ok {
+		return nil
+	}
+
+	return &v
+}
+
+// RFC 9862 §4.5.4 specifies a default preference of 100 for an absent SRPA preference;
+// vendor-specific associations have no defined default.
+func associationPreference(assoc *pcep.AssociationObject) *uint32 {
+	if p, ok := assoc.Preference(); ok {
+		return &p
+	}
+
+	if assoc.AssocType == pcep.AssocTypeSRPolicyAssociation {
+		return new(table.DefaultPreference)
+	}
+
+	return nil
 }
 
 // resolvePolicyState converts O-Flag to internal PolicyState.
@@ -2230,14 +2661,23 @@ func resolvePolicyState(oflag uint8) table.PolicyState {
 	}
 }
 
-// validateSegmentList checks if the Segment List exists and is non-empty.
+// isDelegatedSRPolicyWithoutPath identifies the empty ERO allowed by
+// RFC 8231 §6.1 for a delegated SR Policy with no path.
+func isDelegatedSRPolicyWithoutPath(sr *pcep.StateReport) bool {
+	assoc := srPolicyAssociation(sr)
+
+	return sr.LSPObject.DFlag && !sr.LSPObject.RFlag && sr.LSPObject.OFlag == 0 &&
+		sr.EroObject != nil && len(sr.EroObject.EroSubobjects) == 0 && assoc != nil && assoc.AssocType == pcep.AssocTypeSRPolicyAssociation
+}
+
+// validateSegmentList accepts an empty ERO on a delegated SR Policy awaiting a path.
 func validateSegmentList(sr *pcep.StateReport) ([]table.Segment, error) {
 	if sr.EroObject == nil {
 		return nil, fmt.Errorf("EroObject is nil for PlspID %d", sr.LSPObject.PlspID)
 	}
 
 	list := sr.EroObject.ToSegmentList()
-	if len(list) == 0 {
+	if len(list) == 0 && !isDelegatedSRPolicyWithoutPath(sr) {
 		return nil, fmt.Errorf("SegmentList is empty for PlspID %d", sr.LSPObject.PlspID)
 	}
 
@@ -2245,55 +2685,51 @@ func validateSegmentList(sr *pcep.StateReport) ([]table.Segment, error) {
 }
 
 // updateOrCreatePolicy updates an existing SR Policy or creates a new one.
-func (ss *Session) updateOrCreatePolicy(sr *pcep.StateReport, segmentList []table.Segment, color, preference uint32, state table.PolicyState) error {
+func (ss *Session) updateOrCreatePolicy(sr *pcep.StateReport, segmentList []table.Segment, color, preference *uint32, state table.PolicyState) error {
 	lspID := sr.LSPObject.LSPID
 
 	ss.srPoliciesMu.Lock()
 	defer ss.srPoliciesMu.Unlock()
 
 	if p, ok := ss.searchSRPolicyLocked(sr.LSPObject.PlspID); ok {
-		// Update existing policy if LSPID is new or equal
+		// Consume the acknowledged intent even if the report is stale.
+		intent, hasIntent := ss.takeSRPolicyIntent(sr.SrpObject.SrpID)
+
+		if hasIntent && p.LSPID > lspID && p.CandidatePath.Dynamic == nil && p.CandidatePath.Explicit == nil {
+			reportedPreference := p.CandidatePath.Preference
+			p.CandidatePath = intent.candidatePath
+			p.CandidatePath.Preference = reportedPreference
+		}
+
 		if p.LSPID <= lspID {
+			if hasIntent {
+				p.CandidatePath = intent.candidatePath
+			}
+
 			p.Update(table.PolicyDiff{
 				Name:        &sr.LSPObject.Name,
-				Color:       &color,
-				Preference:  &preference,
 				SegmentList: segmentList,
 				LSPID:       lspID,
 				State:       state,
 			})
 
-			if intent, ok := ss.takeSRPolicyIntent(sr.SrpObject.SrpID); ok {
-				p.CandidatePath = intent.candidatePath
-			}
+			p.Color = color
+			p.CandidatePath.Preference = preference
 		}
 
 		return nil
 	}
 
-	assoc := srPolicyAssociation(sr)
-
-	src := sr.LSPObject.SrcAddr
-	if !src.IsValid() && assoc != nil {
-		src = assoc.AssocSrc
-	}
-
-	if !src.IsValid() {
-		return fmt.Errorf("invalid source address for PlspID %d", sr.LSPObject.PlspID)
-	}
-
-	dst := sr.LSPObject.DstAddr
-	if !dst.IsValid() && assoc != nil {
-		dst = assoc.Endpoint()
-	}
-
-	if !dst.IsValid() {
-		return fmt.Errorf("invalid destination address for PlspID %d", sr.LSPObject.PlspID)
+	src, dst, err := reportEndpoints(sr)
+	if err != nil {
+		return err
 	}
 
 	p := table.NewSRPolicy(sr.LSPObject.PlspID, sr.LSPObject.Name, segmentList, src, dst, color, preference, lspID, state)
 	if intent, ok := ss.takeSRPolicyIntent(sr.SrpObject.SrpID); ok {
+		// Restore the candidate path from intent, but keep the resolved preference.
 		p.CandidatePath = intent.candidatePath
+		p.CandidatePath.Preference = preference
 	}
 
 	ss.srPolicies = append(ss.srPolicies, p)
@@ -2301,9 +2737,37 @@ func (ss *Session) updateOrCreatePolicy(sr *pcep.StateReport, segmentList []tabl
 	return nil
 }
 
+// reportEndpoints returns the LSP endpoints, falling back to the association
+// when they are absent from the LSP object.
+func reportEndpoints(sr *pcep.StateReport) (src, dst netip.Addr, err error) {
+	assoc := srPolicyAssociation(sr)
+
+	src = sr.LSPObject.SrcAddr
+	if !src.IsValid() && assoc != nil {
+		src = assoc.AssocSrc
+	}
+
+	if !src.IsValid() {
+		return netip.Addr{}, netip.Addr{}, fmt.Errorf("invalid source address for PlspID %d", sr.LSPObject.PlspID)
+	}
+
+	dst = sr.LSPObject.DstAddr
+	if !dst.IsValid() && assoc != nil {
+		dst = assoc.Endpoint()
+	}
+
+	if !dst.IsValid() {
+		return netip.Addr{}, netip.Addr{}, fmt.Errorf("invalid destination address for PlspID %d", sr.LSPObject.PlspID)
+	}
+
+	return src, dst, nil
+}
+
 // DeleteSRPolicy deletes an SR Policy from the session.
 func (ss *Session) DeleteSRPolicy(sr *pcep.StateReport) {
 	lspID := sr.LSPObject.LSPID
+
+	ss.dropPendingRecompute(sr)
 
 	ss.srPoliciesMu.Lock()
 	defer ss.srPoliciesMu.Unlock()
@@ -2331,12 +2795,17 @@ func (ss *Session) searchSRPolicyLocked(plspID uint32) (*table.SRPolicy, bool) {
 	return nil, false
 }
 
-// SearchSRPolicy searches for an SR Policy by PLSP-ID.
+// SearchSRPolicy returns a snapshot of the SR Policy with the given PLSP-ID.
 func (ss *Session) SearchSRPolicy(plspID uint32) (*table.SRPolicy, bool) {
 	ss.srPoliciesMu.RLock()
 	defer ss.srPoliciesMu.RUnlock()
 
-	return ss.searchSRPolicyLocked(plspID)
+	p, found := ss.searchSRPolicyLocked(plspID)
+	if !found {
+		return nil, false
+	}
+
+	return cloneSRPolicy(p), true
 }
 
 // SearchPlspID returns the PLSP-ID of a registered SR Policy, along with a boolean value indicating if it was found.
@@ -2345,7 +2814,7 @@ func (ss *Session) SearchPlspID(color uint32, endpoint netip.Addr) (uint32, bool
 	defer ss.srPoliciesMu.RUnlock()
 
 	for _, v := range ss.srPolicies {
-		if v.Color == color && v.Endpoint == endpoint {
+		if v.Color != nil && *v.Color == color && v.Endpoint == endpoint {
 			return v.PlspID, true
 		}
 	}
@@ -2360,20 +2829,65 @@ func (ss *Session) SRPolicies() []*table.SRPolicy {
 
 	policies := make([]*table.SRPolicy, len(ss.srPolicies))
 	for i, p := range ss.srPolicies {
-		clone := *p
-
-		clone.SegmentList = slices.Clone(p.SegmentList)
-		for j, seg := range clone.SegmentList {
-			if srv6, ok := seg.(table.SegmentSRv6); ok {
-				srv6.Structure = srv6.Structure.Clone()
-				clone.SegmentList[j] = srv6
-			}
-		}
-
-		policies[i] = &clone
+		policies[i] = cloneSRPolicy(p)
 	}
 
 	return policies
+}
+
+// cloneSRPolicy returns a deep copy of p.
+func cloneSRPolicy(p *table.SRPolicy) *table.SRPolicy {
+	clone := *p
+
+	clone.Color = cloneUint32Ptr(p.Color)
+	clone.SegmentList = cloneSegments(p.SegmentList)
+	clone.CandidatePath.Preference = cloneUint32Ptr(p.CandidatePath.Preference)
+
+	if d := p.CandidatePath.Dynamic; d != nil {
+		dc := *d
+		dc.Waypoints = slices.Clone(d.Waypoints)
+		clone.CandidatePath.Dynamic = &dc
+	}
+
+	if e := p.CandidatePath.Explicit; e != nil {
+		clone.CandidatePath.Explicit = &table.ExplicitPath{SegmentList: cloneSegments(e.SegmentList)}
+	}
+
+	return &clone
+}
+
+func cloneSegments(segs []table.Segment) []table.Segment {
+	if segs == nil {
+		return nil
+	}
+
+	out := slices.Clone(segs)
+
+	for i, seg := range out {
+		switch v := seg.(type) {
+		case table.SegmentSRv6:
+			v.Structure = v.Structure.Clone()
+			v.LocalIfaceID = cloneUint32Ptr(v.LocalIfaceID)
+			v.RemoteIfaceID = cloneUint32Ptr(v.RemoteIfaceID)
+			out[i] = v
+		case table.SegmentSRMPLS:
+			v.LocalIfaceID = cloneUint32Ptr(v.LocalIfaceID)
+			v.RemoteIfaceID = cloneUint32Ptr(v.RemoteIfaceID)
+			out[i] = v
+		}
+	}
+
+	return out
+}
+
+func cloneUint32Ptr(v *uint32) *uint32 {
+	if v == nil {
+		return nil
+	}
+
+	c := *v
+
+	return &c
 }
 
 func (ss *Session) localAddr() netip.Addr {
