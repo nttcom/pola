@@ -584,10 +584,10 @@ Apache License
 
 ---
 
-## github.com/spf13/pflag v1.0.10
+## github.com/spf13/pflag v1.1.0
 
 - License: BSD-3-Clause
-- Source: <https://github.com/spf13/pflag/blob/v1.0.10/LICENSE>
+- Source: <https://github.com/spf13/pflag/blob/v1.1.0/LICENSE>
 
 ```text
 Copyright (c) 2012 Alex Ogier. All rights reserved.
@@ -778,10 +778,10 @@ THE SOFTWARE.
 
 ---
 
-## go.yaml.in/yaml/v3 v3.0.5
+## go.yaml.in/yaml/v3 v3.0.6
 
 - License: MIT
-- Source: <https://github.com/yaml/go-yaml/blob/v3.0.5/LICENSE>
+- Source: <https://github.com/yaml/go-yaml/blob/v3.0.6/LICENSE>
 
 ```text
 
@@ -1052,10 +1052,10 @@ limitations under the License.
 
 ---
 
-## golang.org/x/net v0.61.0
+## golang.org/x/net v0.65.0
 
 - License: BSD-3-Clause
-- Source: <https://cs.opensource.google/go/x/net/+/v0.61.0:LICENSE>
+- Source: <https://cs.opensource.google/go/x/net/+/v0.65.0:LICENSE>
 
 ```text
 Copyright 2009 The Go Authors.
@@ -1128,10 +1128,10 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-## golang.org/x/text v0.43.0
+## golang.org/x/text v0.45.0
 
 - License: BSD-3-Clause
-- Source: <https://cs.opensource.google/go/x/text/+/v0.43.0:LICENSE>
+- Source: <https://cs.opensource.google/go/x/text/+/v0.45.0:LICENSE>
 
 ```text
 Copyright 2009 The Go Authors.
@@ -1166,10 +1166,10 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-## google.golang.org/genproto/googleapis/rpc v0.0.0-20261012220534-4341edf3f941
+## google.golang.org/genproto/googleapis/rpc v0.0.0-20261123191846-1e707ab9fbc2
 
 - License: Apache-2.0
-- Source: <https://github.com/googleapis/go-genproto/blob/4341edf3f941/googleapis/rpc/LICENSE>
+- Source: <https://github.com/googleapis/go-genproto/blob/1e707ab9fbc2/googleapis/rpc/LICENSE>
 
 ```text
 
@@ -1379,10 +1379,10 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-## google.golang.org/grpc v1.85.1
+## google.golang.org/grpc v1.86.0
 
 - License: Apache-2.0
-- Source: <https://github.com/grpc/grpc-go/blob/v1.85.1/LICENSE>
+- Source: <https://github.com/grpc/grpc-go/blob/v1.86.0/LICENSE>
 
 ```text
 
