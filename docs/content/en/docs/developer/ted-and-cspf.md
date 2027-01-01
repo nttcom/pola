@@ -44,7 +44,7 @@ An existing `LsTED` is never mutated.
 A request specifies the source and destination router IDs, plane, metric, and optional loose waypoints; the function runs Dijkstra and returns one node SID per hop.
 
 - Node SID selection:
-  - SR-MPLS: the first Prefix-SID matching the plane's algorithm and address family.
+  - SR-MPLS: the first Prefix-SID matching the plane's algorithm and address family whose prefix is not shared, falling back to the first matching Prefix-SID. A prefix is shared if IS-IS marks it as anycast (N-flag clear) or re-advertised (R-flag or down bit set), or if its OSPF route type is not intra-area. If a node advertises the same prefix both ways, the copy that is not shared is used.
   - SRv6: the first End or uN SID matching the plane's algorithm, falling back to the first matching SID.
   - "First" follows GoBGP's element order.
 - For algorithm 0, computation fails if any usable link leaving a settled node lacks the requested metric, or if its neighbor has no node SID. These checks apply even when the link or neighbor is not on the resulting path. A TE, delay, or `min-delay` value of `0` is treated as missing.

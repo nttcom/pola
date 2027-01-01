@@ -43,9 +43,17 @@ func (ted *LsTED) RouterIDIndex() map[netip.Addr]string {
 		}
 
 		for _, prefix := range node.Prefixes {
-			if prefix.Prefix.Bits() == prefix.Prefix.Addr().BitLen() {
-				index[prefix.Prefix.Addr()] = node.RouterID
+			addr := prefix.Prefix.Addr()
+			if prefix.Prefix.Bits() != addr.BitLen() {
+				continue
 			}
+
+			// The owner's advertisement wins over a shared one.
+			if _, ok := index[addr]; ok && prefix.Shared {
+				continue
+			}
+
+			index[addr] = node.RouterID
 		}
 	}
 
@@ -473,25 +481,47 @@ func asSegment[S Segment](seg S, err error) (Segment, error) {
 
 // SRMPLSNodeSegment returns n's Prefix-SID label for af and algo.
 func (n *LsNode) SRMPLSNodeSegment(af AddressFamily, algo Algorithm) (SegmentSRMPLS, error) {
+	idx, ok := n.srmplsNodeSIDIndex(af, algo)
+	if !ok {
+		return SegmentSRMPLS{}, fmt.Errorf("node doesn't have a %s Prefix-SID for algorithm %s", af, algo)
+	}
+
+	if n.SrgbBegin == 0 {
+		return SegmentSRMPLS{}, fmt.Errorf("cannot resolve prefix-SID index %d without an SRGB", idx)
+	}
+
+	label, ok := srgbLabel(n, idx)
+	if !ok {
+		return SegmentSRMPLS{}, fmt.Errorf("prefix-SID index %d is out of range for SRGB [%d, %d)", idx, n.SrgbBegin, n.SrgbEnd)
+	}
+
+	return NewSegmentSRMPLS(label), nil
+}
+
+// srmplsNodeSIDIndex prefers the Prefix-SID of a prefix that is not shared because
+// advertisement order is unstable, falling back to the first SID for af and algo.
+func (n *LsNode) srmplsNodeSIDIndex(af AddressFamily, algo Algorithm) (uint32, bool) {
+	var (
+		first uint32
+		found bool
+	)
+
 	for _, prefix := range n.Prefixes {
 		idx, ok := prefix.SIDIndex(algo)
 		if !ok || FamilyOfAddr(prefix.Prefix.Addr()) != af {
 			continue
 		}
 
-		if n.SrgbBegin == 0 {
-			return SegmentSRMPLS{}, fmt.Errorf("cannot resolve prefix-SID index %d without an SRGB", idx)
+		if !prefix.Shared {
+			return idx, true
 		}
 
-		label, ok := srgbLabel(n, idx)
-		if !ok {
-			return SegmentSRMPLS{}, fmt.Errorf("prefix-SID index %d is out of range for SRGB [%d, %d)", idx, n.SrgbBegin, n.SrgbEnd)
+		if !found {
+			first, found = idx, true
 		}
-
-		return NewSegmentSRMPLS(label), nil
 	}
 
-	return SegmentSRMPLS{}, fmt.Errorf("node doesn't have a %s Prefix-SID for algorithm %s", af, algo)
+	return first, found
 }
 
 // SRv6NodeSegment returns n's SRv6 node SID for algo.
@@ -790,12 +820,15 @@ func (n *LsNode) DefaultLoopbackFamily() (AddressFamily, error) {
 	}
 }
 
-// LoopbackAddr returns the node's loopback address in the given address family.
+// LoopbackAddr returns the node's loopback address in the given address family,
+// preferring one that is not shared.
 // An explicit family is required; there is no implicit default.
 func (n *LsNode) LoopbackAddr(af AddressFamily) (netip.Addr, error) {
 	if !af.IsValid() {
 		return netip.Addr{}, errors.New("address family must be specified")
 	}
+
+	var shared netip.Addr
 
 	for _, prefix := range n.Prefixes {
 		if prefix == nil {
@@ -803,13 +836,21 @@ func (n *LsNode) LoopbackAddr(af AddressFamily) (netip.Addr, error) {
 		}
 
 		addr := prefix.Prefix.Addr()
-		if prefix.Prefix.Bits() != addr.BitLen() {
+		if prefix.Prefix.Bits() != addr.BitLen() || FamilyOfAddr(addr) != af {
 			continue
 		}
 
-		if FamilyOfAddr(addr) == af {
+		if !prefix.Shared {
 			return addr, nil
 		}
+
+		if !shared.IsValid() {
+			shared = addr
+		}
+	}
+
+	if shared.IsValid() {
+		return shared, nil
 	}
 
 	return netip.Addr{}, fmt.Errorf("node doesn't have a %s loopback address", af)
@@ -1121,6 +1162,9 @@ type PrefixSID struct {
 type LsPrefix struct {
 	LocalNode *LsNode
 	Prefix    netip.Prefix
+	// Shared marks an anycast prefix or one re-advertised from another area
+	// or level; it does not identify LocalNode.
+	Shared bool
 	// SIDs holds every advertised Prefix-SID, in advertisement order.
 	SIDs []PrefixSID
 }
@@ -1166,8 +1210,13 @@ func (lp *LsPrefix) UpdateTED(ted *LsTED, cfgASN uint32) {
 	}
 
 	localNode := nodes[lp.LocalNode.RouterID]
-	for _, pref := range localNode.Prefixes {
+	for i, pref := range localNode.Prefixes {
 		if pref.Prefix == lp.Prefix {
+			// An ABR also summarizes its own loopback into its other areas.
+			if pref.Shared && !lp.Shared {
+				localNode.Prefixes[i] = lp
+			}
+
 			return
 		}
 	}

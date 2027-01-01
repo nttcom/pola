@@ -123,6 +123,66 @@ func TestGetLsPrefix_PrefixSIDs(t *testing.T) {
 	}
 }
 
+func TestGetLsPrefix_Shared(t *testing.T) {
+	t.Parallel()
+
+	const (
+		isisL1 = api.LsProtocolID_LS_PROTOCOL_ID_ISIS_L1
+		isisL2 = api.LsProtocolID_LS_PROTOCOL_ID_ISIS_L2
+		ospfV2 = api.LsProtocolID_LS_PROTOCOL_ID_OSPF_V2
+		ospfV3 = api.LsProtocolID_LS_PROTOCOL_ID_OSPF_V3
+	)
+
+	withFlags := func(flags ...uint32) *api.LsAttributePrefix {
+		attr := &api.LsAttributePrefix{}
+		for i, f := range flags {
+			attr.SrPrefixSids = append(attr.SrPrefixSids, &api.LsAttributePrefixSID{Algorithm: uint32(i), Flags: f, Sid: 2})
+		}
+
+		return attr
+	}
+
+	tests := []struct {
+		name      string
+		protocol  api.LsProtocolID
+		routeType api.LsOspfRouteType
+		attr      *api.LsAttributePrefix
+		want      bool
+	}{
+		{name: "IS-IS N set", protocol: isisL2, attr: withFlags(0x40), want: false},
+		{name: "IS-IS every flag but R", protocol: isisL2, attr: withFlags(0x7f), want: false},
+		{name: "IS-IS no flags (anycast)", protocol: isisL2, attr: withFlags(0x00), want: true},
+		{name: "IS-IS R set", protocol: isisL1, attr: withFlags(0x80), want: true},
+		{name: "IS-IS R and N set", protocol: isisL2, attr: withFlags(0xc0), want: true},
+		{name: "IS-IS second SID with R", protocol: isisL2, attr: withFlags(0x40, 0xc0), want: true},
+		{name: "IS-IS no SID", protocol: isisL2, attr: withFlags(), want: false},
+		{name: "IS-IS no attribute", protocol: isisL2, want: false},
+		{name: "IS-IS down bit", protocol: isisL1, attr: &api.LsAttributePrefix{IgpFlags: &api.LsIGPFlags{Down: true}}, want: true},
+		{name: "OSPF flags have another meaning", protocol: ospfV2, attr: withFlags(0x80), want: false},
+		{name: "OSPF intra-area", protocol: ospfV2, routeType: api.LsOspfRouteType_LS_OSPF_ROUTE_TYPE_INTRA_AREA, attr: withFlags(0x00), want: false},
+		{name: "OSPF inter-area", protocol: ospfV2, routeType: api.LsOspfRouteType_LS_OSPF_ROUTE_TYPE_INTER_AREA, attr: withFlags(0x00), want: true},
+		{name: "OSPFv3 NSSA type 2", protocol: ospfV3, routeType: api.LsOspfRouteType_LS_OSPF_ROUTE_TYPE_NSSA2, attr: withFlags(0x00), want: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			nlri := testLsAddrPrefixV4(t, "10.0.0.1/32")
+			nlri.ProtocolId = tt.protocol
+
+			prefixNLRI, ok := nlri.GetNlri().GetNlri().(*api.LsAddrPrefix_LsNLRI_PrefixV4)
+			require.True(t, ok)
+
+			prefixNLRI.PrefixV4.PrefixDescriptor.OspfRouteType = tt.routeType
+
+			lsPrefix, err := getLsPrefix(nlri, tt.attr)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, lsPrefix.Shared)
+		})
+	}
+}
+
 func TestGetLsPrefix_AlgorithmOverflowIsRejected(t *testing.T) {
 	t.Parallel()
 

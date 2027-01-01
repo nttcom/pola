@@ -85,7 +85,7 @@ An explicit `sid` is an MPLS label (SR-MPLS) or an IPv6 address (SRv6).
 By default, CSPF runs Dijkstra's algorithm over the links of the selected plane, minimizing the chosen metric.
 It produces one node SID for each node after the headend:
 
-- SR-MPLS: the node's Prefix-SID for the requested algorithm and address family.
+- SR-MPLS: the node's Prefix-SID for the requested algorithm and address family. The node's own Prefix-SID is preferred over an IS-IS anycast SID and over SIDs re-advertised from another area or level.
 - SRv6: the node's End or uN SID for the requested algorithm, falling back to the first SID for that algorithm. The NAI is the node's IPv6 loopback, if it has one.
 
 Other rules:
