@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -923,11 +924,34 @@ func prefixSIDsFromAPI(lsAttrPrefix *api.LsAttributePrefix) ([]table.PrefixSID, 
 	return nil, nil
 }
 
+// Flags of the IS-IS Prefix-SID (RFC 8667 §2.1.1).
+const (
+	isisPrefixSIDFlagR = 0x80 // re-advertised from another level or protocol
+	isisPrefixSIDFlagN = 0x40 // Node-SID; clear for an anycast SID
+)
+
+// isSharedPrefix reports whether the IGP marks a prefix as anycast or re-advertised.
+// GoBGP does not decode the Prefix Attribute Flags TLV (RFC 9085 §2.3.2), so the
+// IS-IS flags are read from the Prefix-SID and OSPF anycast within an area is not detected.
+func isSharedPrefix(protocol api.LsProtocolID, routeType api.LsOspfRouteType, lsAttrPrefix *api.LsAttributePrefix) bool {
+	switch protocol {
+	case api.LsProtocolID_LS_PROTOCOL_ID_ISIS_L1, api.LsProtocolID_LS_PROTOCOL_ID_ISIS_L2:
+		return lsAttrPrefix.GetIgpFlags().GetDown() ||
+			slices.ContainsFunc(lsAttrPrefix.GetSrPrefixSids(), func(s *api.LsAttributePrefixSID) bool {
+				return s.GetFlags()&(isisPrefixSIDFlagR|isisPrefixSIDFlagN) != isisPrefixSIDFlagN
+			})
+	case api.LsProtocolID_LS_PROTOCOL_ID_OSPF_V2, api.LsProtocolID_LS_PROTOCOL_ID_OSPF_V3:
+		return routeType > api.LsOspfRouteType_LS_OSPF_ROUTE_TYPE_INTRA_AREA
+	default:
+		return false
+	}
+}
+
 func getLsPrefix(typedLinkStateNLRI *api.LsAddrPrefix, lsAttrPrefix *api.LsAttributePrefix) (*table.LsPrefix, error) {
 	var (
 		localNodeID  string
 		localNodeAsn uint32
-		prefix       []string
+		descriptor   *api.LsPrefixDescriptor
 	)
 
 	if typedLinkStateNLRI == nil || typedLinkStateNLRI.GetNlri() == nil {
@@ -943,11 +967,11 @@ func getLsPrefix(typedLinkStateNLRI *api.LsAddrPrefix, lsAttrPrefix *api.LsAttri
 	case *api.LsAddrPrefix_LsNLRI_PrefixV4:
 		localNodeID = prefNLRI.PrefixV4.GetLocalNode().GetIgpRouterId()
 		localNodeAsn = prefNLRI.PrefixV4.GetLocalNode().GetAsn()
-		prefix = prefNLRI.PrefixV4.GetPrefixDescriptor().GetIpReachability()
+		descriptor = prefNLRI.PrefixV4.GetPrefixDescriptor()
 	case *api.LsAddrPrefix_LsNLRI_PrefixV6:
 		localNodeID = prefNLRI.PrefixV6.GetLocalNode().GetIgpRouterId()
 		localNodeAsn = prefNLRI.PrefixV6.GetLocalNode().GetAsn()
-		prefix = prefNLRI.PrefixV6.GetPrefixDescriptor().GetIpReachability()
+		descriptor = prefNLRI.PrefixV6.GetPrefixDescriptor()
 	default:
 		return nil, errors.New("invalid LS prefix NLRI type")
 	}
@@ -955,7 +979,9 @@ func getLsPrefix(typedLinkStateNLRI *api.LsAddrPrefix, lsAttrPrefix *api.LsAttri
 	localNode := table.NewLsNode(localNodeAsn, localNodeID)
 	lsPrefix := table.NewLsPrefix(localNode)
 	lsPrefix.SIDs = sids
+	lsPrefix.Shared = isSharedPrefix(typedLinkStateNLRI.GetProtocolId(), descriptor.GetOspfRouteType(), lsAttrPrefix)
 
+	prefix := descriptor.GetIpReachability()
 	if len(prefix) != 1 {
 		return nil, errors.New("invalid prefix length: expected 1 prefix")
 	}

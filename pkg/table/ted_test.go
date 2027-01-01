@@ -549,6 +549,51 @@ func TestNodeSegment_PrefixSIDOutsideSRGB(t *testing.T) {
 	}
 }
 
+func TestLsNode_PrefersPrefixThatIsNotShared(t *testing.T) {
+	t.Parallel()
+
+	prefix := func(addr string, index uint32, shared bool) *table.LsPrefix {
+		return &table.LsPrefix{
+			Prefix: netip.MustParsePrefix(addr),
+			Shared: shared,
+			SIDs:   []table.PrefixSID{{Algorithm: table.AlgorithmSPF, Index: index}},
+		}
+	}
+
+	own := prefix("10.0.0.2/32", 2, false)
+	shared1 := prefix("10.0.0.100/32", 100, true)
+	shared2 := prefix("10.0.0.101/32", 101, true)
+	ownIPv6 := prefix("2001:db8::2/128", 62, false)
+
+	tests := []struct {
+		name      string
+		prefixes  []*table.LsPrefix
+		wantLabel uint32
+		wantAddr  string
+	}{
+		{name: "own prefix first", prefixes: []*table.LsPrefix{own, shared1}, wantLabel: 16002, wantAddr: "10.0.0.2"},
+		{name: "own prefix last", prefixes: []*table.LsPrefix{shared1, shared2, own}, wantLabel: 16002, wantAddr: "10.0.0.2"},
+		{name: "only shared prefixes fall back to the first", prefixes: []*table.LsPrefix{shared2, shared1}, wantLabel: 16101, wantAddr: "10.0.0.101"},
+		{name: "own prefix of another family is not used", prefixes: []*table.LsPrefix{ownIPv6, shared1}, wantLabel: 16100, wantAddr: "10.0.0.100"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			node := &table.LsNode{SrgbBegin: 16000, SrgbEnd: 24000, Prefixes: tt.prefixes}
+
+			segment, err := node.SRMPLSNodeSegment(table.AFIPv4, table.AlgorithmSPF)
+			require.NoError(t, err)
+			assert.Equal(t, table.NewSegmentSRMPLS(tt.wantLabel), segment)
+
+			addr, err := node.LoopbackAddr(table.AFIPv4)
+			require.NoError(t, err)
+			assert.Equal(t, netip.MustParseAddr(tt.wantAddr), addr)
+		})
+	}
+}
+
 func TestLsNodeLoopbackAddr(t *testing.T) {
 	t.Parallel()
 
@@ -1258,6 +1303,96 @@ func TestLsTEDAddressRouterIDIndex_ConflictIsAmbiguous(t *testing.T) {
 
 		index := ted.AddressRouterIDIndex()
 		assert.Empty(t, index[shared.Addr()], "conflicting owners must never resolve to whichever node was visited last")
+	}
+}
+
+func TestLsPrefixUpdateTED_OwnCopyWinsOverShared(t *testing.T) {
+	t.Parallel()
+
+	const border = "border-1"
+
+	loopback := netip.MustParsePrefix("192.0.2.10/32")
+	advertise := func(routerID string, shared bool, indexes ...uint32) *table.LsPrefix {
+		prefix := &table.LsPrefix{LocalNode: table.NewLsNode(65000, routerID), Prefix: loopback, Shared: shared}
+		for _, index := range indexes {
+			prefix.SIDs = append(prefix.SIDs, table.PrefixSID{Algorithm: table.AlgorithmSPF, Index: index})
+		}
+
+		return prefix
+	}
+
+	tests := []struct {
+		name       string
+		copies     []*table.LsPrefix
+		wantShared bool
+		wantLabel  uint32 // 0 means no Prefix-SID
+	}{
+		{name: "shared copy first", copies: []*table.LsPrefix{advertise(border, true, 20), advertise(border, false, 10)}, wantLabel: 16010},
+		{name: "shared copy last", copies: []*table.LsPrefix{advertise(border, false, 10), advertise(border, true, 20)}, wantLabel: 16010},
+		{name: "shared copies around the own one", copies: []*table.LsPrefix{advertise(border, true, 20), advertise(border, false, 10), advertise(border, true, 30)}, wantLabel: 16010},
+		{name: "shared copy without a SID first", copies: []*table.LsPrefix{advertise(border, true), advertise(border, false, 10)}, wantLabel: 16010},
+		{name: "own copy without a SID", copies: []*table.LsPrefix{advertise(border, true, 20), advertise(border, false)}},
+		{name: "both shared keep the first", copies: []*table.LsPrefix{advertise(border, true, 20), advertise(border, true, 30)}, wantShared: true, wantLabel: 16020},
+		{name: "neither shared keep the first", copies: []*table.LsPrefix{advertise(border, false, 10), advertise(border, false, 11)}, wantLabel: 16010},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ted := newTestTED()
+			ted.Update([]table.TEDElem{advertise("border-2", true, 20)}, 65000)
+
+			for _, prefix := range tt.copies {
+				ted.Update([]table.TEDElem{prefix}, 65000)
+			}
+
+			node := ted.Nodes[border]
+			node.SrgbBegin, node.SrgbEnd = 16000, 24000
+
+			require.Len(t, node.Prefixes, 1)
+			assert.Equal(t, tt.wantShared, node.Prefixes[0].Shared)
+
+			segment, err := node.SRMPLSNodeSegment(table.AFIPv4, table.AlgorithmSPF)
+			if tt.wantLabel == 0 {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, table.NewSegmentSRMPLS(tt.wantLabel), segment)
+			}
+
+			if tt.wantShared {
+				return
+			}
+
+			// Repeated because map iteration order is random.
+			for range 20 {
+				assert.Equal(t, map[netip.Addr]string{loopback.Addr(): border}, ted.RouterIDIndex())
+			}
+		})
+	}
+}
+
+func TestLsTEDRouterIDIndex_OwnerWinsOverSharedPrefix(t *testing.T) {
+	t.Parallel()
+
+	loopback := netip.MustParsePrefix("192.0.2.10/32")
+
+	// Repeated because map iteration order is random.
+	for range 20 {
+		ted := &table.LsTED{Nodes: map[string]*table.LsNode{}}
+
+		for _, routerID := range []string{"border-1", "owner", "border-2"} {
+			node := table.NewLsNode(65000, routerID)
+			node.Prefixes = append(node.Prefixes, &table.LsPrefix{LocalNode: node, Prefix: loopback, Shared: routerID != "owner"})
+			ted.Nodes[routerID] = node
+		}
+
+		assert.Equal(t, map[netip.Addr]string{loopback.Addr(): "owner"}, ted.RouterIDIndex())
+
+		// Without the owner in the TED, an advertiser is still found.
+		delete(ted.Nodes, "owner")
+		assert.Contains(t, ted.RouterIDIndex(), loopback.Addr())
 	}
 }
 
